@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var garminAuth: GarminAuthClient
     private lateinit var liftosaur: LiftosaurClient
     private lateinit var autoSyncPrefs: AutoSyncPrefs
+    private lateinit var debugLog: com.flexingg.wearosgarmin.sync.SyncDebugLog
     private val snackbarHostState = SnackbarHostState()
 
     private var uiState by mutableStateOf(MainUiState())
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
         garminAuth = GarminAuthClient(this)
         liftosaur = LiftosaurClient(this)
         autoSyncPrefs = AutoSyncPrefs(this)
+        debugLog = com.flexingg.wearosgarmin.sync.SyncDebugLog(this)
 
         setContent {
             WearOsGarminTheme {
@@ -145,6 +147,19 @@ class MainActivity : ComponentActivity() {
                                 lifecycleScope.launch {
                                     snackbarHostState.showSnackbar("Background sync triggered")
                                 }
+                            },
+                            onCopyDebugLogs = {
+                                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(
+                                    android.content.ClipData.newPlainText("WearOS-Garmin Logs", debugLog.dumpText())
+                                )
+                                lifecycleScope.launch {
+                                    snackbarHostState.showSnackbar("Debug logs copied to clipboard")
+                                }
+                            },
+                            onClearDebugLogs = {
+                                debugLog.clear()
+                                uiState = uiState.copy(debugLogs = emptyList())
                             },
                             onRefresh = { refreshAll() },
                             onUploadWorkout = { startExport(it, shareOnly = false) },
@@ -314,6 +329,7 @@ class MainActivity : ComponentActivity() {
                 liftosaurApiKey = liftosaur.getApiKey(),
                 autoSync = autoSyncPrefs.status(),
                 workouts = workouts,
+                debugLogs = debugLog.getLines(),
                 isLoading = false,
             )
         }
@@ -376,6 +392,13 @@ class MainActivity : ComponentActivity() {
                         templateBytes = primary.file.readBytes(),
                         tizFallbackTemplateBytes = fallback?.file?.readBytes(),
                     )
+                    val crcOk = com.flexingg.wearosgarmin.fit.readFit(built.bytes).crcOk
+                    debugLog.log(
+                        "BUILD",
+                        "sport=${session.sport.key} tpl=${primary.file.name} bytes=${built.bytes.size} crc=$crcOk " +
+                            "recs=${built.recordCount} hr=${built.hrSamples} sets=${built.setCount} " +
+                            "liftosaur=$liftosaurSetsCount name=${customName ?: "-"}"
+                    )
 
                     val exportsDir = File(filesDir, "exports").apply { mkdirs() }
                     val stamp = Instant.ofEpochMilli(workout.startEpochMs)
@@ -419,6 +442,7 @@ class MainActivity : ComponentActivity() {
                         startEpochSec = startSec,
                     )
                 }
+                uiState = uiState.copy(debugLogs = debugLog.getLines())
                 when (uploadRes) {
                     is GarminUploadResult.Success -> {
                         autoSyncPrefs.markExported(workout.id)
@@ -442,6 +466,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } catch (e: Exception) {
+                debugLog.log("ERROR", "buildAndDeliver: ${e.message}")
+                uiState = uiState.copy(debugLogs = debugLog.getLines())
                 snackbarHostState.showSnackbar("Failed: ${e.message}")
             } finally {
                 uiState = uiState.copy(busyWorkoutId = null)

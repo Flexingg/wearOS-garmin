@@ -23,20 +23,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.FitnessCenter
-import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,7 +50,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -65,12 +66,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.flexingg.wearosgarmin.fit.TemplateStatus
 import com.flexingg.wearosgarmin.hc.HcAvailability
 import com.flexingg.wearosgarmin.hc.WorkoutSummary
@@ -90,6 +91,7 @@ data class MainUiState(
     val liftosaurApiKey: String = "",
     val autoSync: AutoSyncStatus = AutoSyncStatus(false, 0L, 0L, "Never run"),
     val workouts: List<WorkoutSummary> = emptyList(),
+    val debugLogs: List<String> = emptyList(),
     val isLoading: Boolean = false,
     val busyWorkoutId: String? = null,
     val busyLabel: String = "Uploading...",
@@ -114,12 +116,15 @@ fun MainScreen(
     onSaveLiftosaurKey: (String) -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
+    onCopyDebugLogs: () -> Unit,
+    onClearDebugLogs: () -> Unit,
     onRefresh: () -> Unit,
     onUploadWorkout: (WorkoutSummary) -> Unit,
     onShareWorkout: (WorkoutSummary) -> Unit,
 ) {
     var filter by remember { mutableStateOf(SportFilter.ALL) }
     var showSetupExpanded by remember { mutableStateOf(false) }
+    var showDebugDialog by remember { mutableStateOf(false) }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val setupComplete = state.templates.isReady && state.hasPermissions && state.garminSignedIn
@@ -132,6 +137,49 @@ fun MainScreen(
             SportFilter.WALK -> state.workouts.filter { it.sport.key == "walking" }
             SportFilter.STRENGTH -> state.workouts.filter { it.sport.key == "strength" }
         }
+    }
+
+    if (showDebugDialog) {
+        AlertDialog(
+            onDismissRequest = { showDebugDialog = false },
+            title = { Text("Debug Log (${state.debugLogs.size})") },
+            text = {
+                val logText = if (state.debugLogs.isEmpty()) {
+                    "No log entries yet. Try uploading a workout to see exact FIT build details and Garmin Connect responses."
+                } else {
+                    state.debugLogs.asReversed().joinToString("\n\n")
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = logText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                        ),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onCopyDebugLogs() }) {
+                    Text("Copy")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { onClearDebugLogs() }) {
+                        Text("Clear")
+                    }
+                    TextButton(onClick = { showDebugDialog = false }) {
+                        Text("Close")
+                    }
+                }
+            },
+        )
     }
 
     Scaffold(
@@ -149,6 +197,9 @@ fun MainScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showDebugDialog = true }) {
+                        Icon(Icons.Default.BugReport, contentDescription = "Debug Log")
+                    }
                     if (setupComplete) {
                         FilledTonalIconButton(onClick = { showSetupExpanded = !showSetupExpanded }) {
                             Icon(Icons.Default.Tune, contentDescription = "Setup & Integrations")

@@ -341,17 +341,19 @@ object FitBuilder {
         var setIdx = 0
         for (i in sortedSets.indices) {
             val s = sortedSets[i]
-            val nxt = if (i + 1 < sortedSets.size) sortedSets[i + 1].startSec else end
+            val rawNxt = if (i + 1 < sortedSets.size) sortedSets[i + 1].startSec else end
+            val nxt = max(s.endSec, rawNxt)
             val cat = if (!s.exerciseName.isNullOrBlank()) {
                 FitMappings.exerciseNameToFitCategory(s.exerciseName)
             } else {
                 FitMappings.segmentTypeToFitCategory(s.segmentType)
             }
-            val unitCode = if (s.weightKg != null) (if (s.weightUnit.equals("kg", ignoreCase = true)) 1 else 2) else null
+            // FIT SDK fit_base_unit: 0 = kilogram, 1 = pound
+            val unitCode = if (s.weightKg != null) (if (s.weightUnit.equals("kg", ignoreCase = true)) 0 else 1) else null
             setMsgs.add(
                 mapOf(
                     254 to unixToFit(nxt),
-                    0 to scaled(s.endSec - s.startSec, 1000.0),
+                    0 to scaled(max(1.0, s.endSec - s.startSec), 1000.0),
                     6 to unixToFit(s.startSec),
                     7 to listOf(cat, null),
                     8 to listOf(null, null),

@@ -70,6 +70,7 @@ class GarminAuthClient(context: Context) {
     }
 
     private val prefs = context.getSharedPreferences("garmin_di_auth", Context.MODE_PRIVATE)
+    private val debugLog = com.flexingg.wearosgarmin.sync.SyncDebugLog(context)
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
@@ -259,18 +260,56 @@ class GarminAuthClient(context: Context) {
         return try {
             http.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
+                debugLog.log("UPLOAD", "$fileName (${fitBytes.size}B) -> HTTP ${resp.code}: ${raw.take(400)}")
                 when (resp.code) {
-                    in 200..299 -> {
-                        val internalId = parseInternalIdFromUpload(raw)
-                        GarminUploadResult.Success("Uploaded $fileName to Garmin Connect", activityId = internalId)
-                    }
+                    in 200..299 -> parseUploadResponse(raw, fileName)
                     409 -> GarminUploadResult.Duplicate
                     401, 403 -> GarminUploadResult.AuthRequired("HTTP ${resp.code}")
                     else -> GarminUploadResult.Error("Upload failed (HTTP ${resp.code}): ${raw.take(180)}")
                 }
             }
         } catch (e: Exception) {
+            debugLog.log("UPLOAD", "$fileName exception: ${e.message}")
             GarminUploadResult.Error("Network error: ${e.message}")
+        }
+    }
+
+    private fun parseUploadResponse(raw: String, fileName: String): GarminUploadResult {
+        return try {
+            val root = JSONObject(raw)
+            val dir = root.optJSONObject("detailedImportResult")
+            if (dir != null) {
+                val failures = dir.optJSONArray("failures")
+                if (failures != null && failures.length() > 0) {
+                    val f0 = failures.optJSONObject(0)
+                    val msgs = f0?.optJSONArray("messages")
+                    val firstMsg = msgs?.optJSONObject(0)
+                    val code = firstMsg?.optInt("code", -1) ?: -1
+                    val content = firstMsg?.optString("content", "").orEmpty()
+                    if (code == 202 || content.contains("Duplicate", ignoreCase = true)) {
+                        return GarminUploadResult.Duplicate
+                    }
+                    val errText = if (content.isNotBlank()) "Garmin rejected FIT ($code): $content" else "Garmin rejected FIT: ${raw.take(200)}"
+                    return GarminUploadResult.Error(errText)
+                }
+                val successes = dir.optJSONArray("successes")
+                if (successes != null && successes.length() > 0) {
+                    val id = successes.getJSONObject(0).optLong("internalId", -1L)
+                    return GarminUploadResult.Success(
+                        "Uploaded $fileName to Garmin Connect",
+                        activityId = if (id > 0L) id else null,
+                    )
+                }
+                // Async processing (uploadId returned, successes/failures empty)
+                val uploadId = dir.optLong("uploadId", -1L)
+                if (uploadId > 0L) {
+                    return GarminUploadResult.Success("Uploaded $fileName (uploadId=$uploadId)", activityId = null)
+                }
+            }
+            GarminUploadResult.Success("Uploaded $fileName to Garmin Connect", activityId = null)
+        } catch (e: Exception) {
+            debugLog.log("UPLOAD", "JSON parse note: ${e.message}")
+            GarminUploadResult.Success("Uploaded $fileName to Garmin Connect", activityId = null)
         }
     }
 
