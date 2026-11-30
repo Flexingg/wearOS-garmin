@@ -214,11 +214,11 @@ class GarminAuthClient(context: Context) {
             }
         }
 
-        if (result is GarminUploadResult.Success && !customActivityName.isNullOrBlank()) {
+        if (result is GarminUploadResult.Success) {
             var actId = result.activityId
             if (actId == null && startEpochSec != null) {
-                // Garmin sometimes finishes indexing the uploaded FIT ~2-3s asynchronously
-                for (attempt in 0 until 2) {
+                // Garmin processes HTTP 202 uploads asynchronously; confirm the activity actually landed
+                for (attempt in 0 until 3) {
                     try {
                         Thread.sleep(2500L)
                     } catch (_: InterruptedException) {
@@ -228,12 +228,23 @@ class GarminAuthClient(context: Context) {
                     actId = recent.minByOrNull { abs(it.startEpochSec - startEpochSec) }
                         ?.takeIf { abs(it.startEpochSec - startEpochSec) <= 120L }
                         ?.activityId
+                    debugLog.log("VERIFY", "attempt=${attempt + 1} recent=${recent.size} matchedActId=$actId")
                     if (actId != null) break
                 }
+                if (actId == null) {
+                    return GarminUploadResult.Error(
+                        "Garmin accepted upload ($fileName) but activity did not appear — check Debug Log"
+                    )
+                }
             }
-            if (actId != null && renameActivity(tokens.accessToken, actId, customActivityName)) {
-                return result.copy(activityId = actId, renamedTo = customActivityName)
+            if (actId != null && !customActivityName.isNullOrBlank()) {
+                val renamed = renameActivity(tokens.accessToken, actId, customActivityName)
+                debugLog.log("RENAME", "actId=$actId name=\"$customActivityName\" ok=$renamed")
+                if (renamed) {
+                    return result.copy(activityId = actId, renamedTo = customActivityName)
+                }
             }
+            return result.copy(activityId = actId)
         }
         return result
     }

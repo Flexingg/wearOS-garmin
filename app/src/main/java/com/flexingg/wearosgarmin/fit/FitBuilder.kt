@@ -343,7 +343,8 @@ object FitBuilder {
         for (i in sortedSets.indices) {
             val s = sortedSets[i]
             val rawNxt = if (i + 1 < sortedSets.size) sortedSets[i + 1].startSec else end
-            val nxt = max(s.endSec, rawNxt)
+            val activeEnd = max(s.startSec + 1.0, s.endSec)
+            val nxt = max(activeEnd, rawNxt)
             val cat = if (!s.exerciseName.isNullOrBlank()) {
                 val norm = ExerciseMappingStore.normalizeKey(s.exerciseName)
                 val baseNorm = norm.substringBefore(',').trim()
@@ -353,12 +354,12 @@ object FitBuilder {
             } else {
                 FitMappings.segmentTypeToFitCategory(s.segmentType)
             }
-            // FIT SDK fit_base_unit: 0 = kilogram, 1 = pound
-            val unitCode = if (s.weightKg != null) (if (s.weightUnit.equals("kg", ignoreCase = true)) 0 else 1) else null
+            // FIT SDK fit_base_unit: 1 = kilogram, 2 = pound
+            val unitCode = if (s.weightKg != null) (if (s.weightUnit.equals("kg", ignoreCase = true)) 1 else 2) else null
             setMsgs.add(
                 mapOf(
-                    254 to unixToFit(nxt),
-                    0 to scaled(max(1.0, s.endSec - s.startSec), 1000.0),
+                    254 to unixToFit(activeEnd),
+                    0 to scaled(activeEnd - s.startSec, 1000.0),
                     6 to unixToFit(s.startSec),
                     7 to listOf(cat, null),
                     8 to listOf(null, null),
@@ -366,16 +367,17 @@ object FitBuilder {
                     4 to scaled(s.weightKg, 16.0),
                     9 to unitCode,
                     10 to setIdx,
+                    2 to listOf(255, null),
                     5 to 1,
                 )
             )
             setIdx++
-            if (nxt - s.endSec >= 1.0) {
+            if (nxt - activeEnd >= 1.0) {
                 setMsgs.add(
                     mapOf(
                         254 to unixToFit(nxt),
-                        0 to scaled(nxt - s.endSec, 1000.0),
-                        6 to unixToFit(s.endSec),
+                        0 to scaled(nxt - activeEnd, 1000.0),
+                        6 to unixToFit(activeEnd),
                         10 to setIdx,
                         5 to 0,
                     )
@@ -387,9 +389,6 @@ object FitBuilder {
 
         fun emitSet(v: Map<Int, Any?>) {
             emit(w, 225, setLay, v)
-            val a = ((v[6] as Number).toLong() + FIT_EPOCH_OFFSET).toDouble()
-            val durSec = ((v[0] as Number).toLong()) / 1000.0
-            emitTiz(216, (v[10] as Number).toInt(), (v[254] as Number).toLong(), a, a + durSec)
         }
 
         val totalKcal = session.totalCaloriesKcal
@@ -427,9 +426,6 @@ object FitBuilder {
             emit(w, 20, lay, v)
 
             val rFitTs = unixToFit(r.t)
-            while (pendingSets.isNotEmpty() && (pendingSets.first()[254] as Number).toLong() <= rFitTs && rFitTs < eFit) {
-                emitSet(pendingSets.removeFirst())
-            }
             if (gpsLay != null && r.lat != null) {
                 emit(w, 160, gpsLay, mapOf(3 to scaled(r.alt, 5.0, 500.0), 4 to scaled(r.speed, 1000.0)))
             }
@@ -489,7 +485,7 @@ object FitBuilder {
         sess[16] = if (hrs.isNotEmpty()) hrs.average().roundToInt() else null
         sess[17] = hrs.maxOrNull()
         sess[25] = 0
-        sess[26] = if (sp.moving) max(1, lapsOut.size) else setMsgs.size
+        sess[26] = if (sp.moving) max(1, lapsOut.size) else 0
         sess[28] = 0
         sess[110] = sp.name
         sess[152] = 0
