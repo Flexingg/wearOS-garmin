@@ -20,7 +20,19 @@ object FitMappings {
         ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING to STRENGTH,
         ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING to STRENGTH,
         ExerciseSessionRecord.EXERCISE_TYPE_CALISTHENICS to STRENGTH,
+        ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT to STRENGTH,
+        ExerciseSessionRecord.EXERCISE_TYPE_EXERCISE_CLASS to STRENGTH,
+        ExerciseSessionRecord.EXERCISE_TYPE_BOOT_CAMP to STRENGTH,
+        ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING to STRENGTH,
     )
+
+    fun resolveSport(exerciseType: Int, title: String?, hasRoute: Boolean): FitSportSpec? {
+        if (exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT) {
+            val t = title?.lowercase().orEmpty()
+            return if ("walk" in t || hasRoute) WALKING else STRENGTH
+        }
+        return SUPPORTED_HC_EXERCISE_TYPES[exerciseType]
+    }
 
     val EXCLUDED_PACKAGES = setOf(
         "com.garmin.android.apps.connectmobile",

@@ -1,34 +1,52 @@
 package com.flexingg.wearosgarmin.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -39,7 +57,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,8 +65,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flexingg.wearosgarmin.fit.TemplateStatus
 import com.flexingg.wearosgarmin.hc.HcAvailability
@@ -100,7 +121,11 @@ fun MainScreen(
     var filter by remember { mutableStateOf(SportFilter.ALL) }
     var showSetupExpanded by remember { mutableStateOf(false) }
 
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val setupComplete = state.templates.isReady && state.hasPermissions && state.garminSignedIn
+
+    val walkCount = remember(state.workouts) { state.workouts.count { it.sport.key == "walking" } }
+    val strengthCount = remember(state.workouts) { state.workouts.count { it.sport.key == "strength" } }
     val filteredWorkouts = remember(state.workouts, filter) {
         when (filter) {
             SportFilter.ALL -> state.workouts
@@ -110,32 +135,52 @@ fun MainScreen(
     }
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
-            TopAppBar(
-                title = { Text("WearOS → Garmin") },
+            LargeTopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "WearOS → Garmin",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
                 actions = {
                     if (setupComplete) {
-                        IconButton(onClick = { showSetupExpanded = !showSetupExpanded }) {
-                            Icon(Icons.Default.Settings, contentDescription = "Setup")
+                        FilledTonalIconButton(onClick = { showSetupExpanded = !showSetupExpanded }) {
+                            Icon(Icons.Default.Tune, contentDescription = "Setup & Integrations")
                         }
+                        Spacer(Modifier.width(4.dp))
                     }
                     IconButton(onClick = onRefresh, enabled = !state.isLoading) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
-                }
+                },
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.largeTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (!setupComplete || showSetupExpanded) {
-                item(key = "setup") {
+            item(key = "setup_wrapper") {
+                AnimatedVisibility(
+                    visible = !setupComplete || showSetupExpanded,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
                     SetupCard(
                         state = state,
                         onPickTemplates = onPickTemplates,
@@ -149,7 +194,7 @@ fun MainScreen(
 
             if (setupComplete) {
                 item(key = "autosync") {
-                    AutoSyncCard(
+                    AutoSyncHeroCard(
                         state = state,
                         onToggle = onToggleAutoSync,
                         onSyncNow = onSyncNow,
@@ -165,18 +210,22 @@ fun MainScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SportFilter.entries.forEach { f ->
+                            val count = when (f) {
+                                SportFilter.ALL -> state.workouts.size
+                                SportFilter.WALK -> walkCount
+                                SportFilter.STRENGTH -> strengthCount
+                            }
                             FilterChip(
                                 selected = filter == f,
                                 onClick = { filter = f },
-                                label = { Text(f.label) },
+                                shape = CircleShape,
+                                label = { Text("${f.label} ($count)") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ),
                             )
                         }
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            text = "${filteredWorkouts.size} recent",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }
@@ -186,27 +235,29 @@ fun MainScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator()
                     }
                 }
             } else if (state.hasPermissions && filteredWorkouts.isEmpty()) {
                 item(key = "empty") {
-                    Card(
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        )
                     ) {
                         Column(
-                            modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("No recent walks or strength workouts found", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Make sure your Pixel Watch / Fitbit app is syncing workouts to Health Connect. Garmin-originated activities are automatically hidden.",
+                                "No recent workouts yet",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                "Sync your Pixel Watch / Fitbit app with Health Connect and tap refresh. Garmin-originated activities are hidden automatically.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -215,10 +266,11 @@ fun MainScreen(
                 }
             } else {
                 items(filteredWorkouts, key = { it.id }) { workout ->
-                    WorkoutCard(
+                    WorkoutExpressiveCard(
                         workout = workout,
                         templatesReady = state.templates.isReady,
                         garminSignedIn = state.garminSignedIn,
+                        liftosaurConfigured = state.liftosaurApiKey.isNotBlank(),
                         isBusy = state.busyWorkoutId == workout.id,
                         busyLabel = state.busyLabel,
                         onUpload = { onUploadWorkout(workout) },
@@ -226,16 +278,32 @@ fun MainScreen(
                     )
                 }
             }
+
+            item(key = "bottom_spacer") {
+                Spacer(Modifier.height(16.dp))
+            }
         }
     }
 }
 
 @Composable
-private fun AutoSyncCard(
+private fun AutoSyncHeroCard(
     state: MainUiState,
     onToggle: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
 ) {
+    val active = state.autoSync.enabled
+    val containerColor = if (active) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val contentColor = if (active) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
     val lastRunStr = remember(state.autoSync.lastRunMs) {
         if (state.autoSync.lastRunMs <= 0L) {
             "Not run yet"
@@ -244,63 +312,83 @@ private fun AutoSyncCard(
             dt.format(DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault()))
         }
     }
-    Card(
+
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = containerColor,
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-        )
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Sync,
+                            contentDescription = null,
+                            tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Background Auto-Sync",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Background Auto-Sync",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = contentColor,
                     )
                     Text(
-                        text = if (state.autoSync.enabled) {
-                            "Checks hourly • 15m settle delay • overlap-safe"
+                        text = if (active) {
+                            "Hourly • overlap-safe • 15m settle delay"
                         } else {
-                            "Off — tap to auto-upload new workouts in background"
+                            "Off — enable to sync new workouts automatically"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = contentColor.copy(alpha = 0.8f),
                     )
                 }
                 Switch(
-                    checked = state.autoSync.enabled,
+                    checked = active,
                     onCheckedChange = onToggle,
                 )
             }
-            if (state.autoSync.enabled) {
+
+            if (active) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Last: $lastRunStr (${state.autoSync.lastResult})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "Last: $lastRunStr · ${state.autoSync.lastResult}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = contentColor.copy(alpha = 0.85f),
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = onSyncNow) {
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = onSyncNow,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
                         Text("Sync now")
                     }
                 }
                 if (!state.hasBackgroundPermission) {
                     Text(
-                        text = "Tip: Grant 'Read data in background' (and 'Allow all the time' for Exercise routes) in Health Connect settings for hands-free walk sync.",
+                        text = "Tip: Allow 'Read data in background' & 'Exercise routes → Allow all the time' in Health Connect settings for hands-free walk sync.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = contentColor.copy(alpha = 0.85f),
                     )
                 }
             }
@@ -319,146 +407,124 @@ private fun SetupCard(
 ) {
     var keyDraft by remember(state.liftosaurApiKey) { mutableStateOf(state.liftosaurApiKey) }
 
-    Card(
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-        )
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Text("Setup & Integrations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Setup & Integrations",
+                style = MaterialTheme.typography.titleLarge,
+            )
 
             // Step 1: Watch Templates
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val walkOk = state.templates.walk != null
-                val strOk = state.templates.strength != null
-                val prod = state.templates.walk?.productId ?: state.templates.strength?.productId
-                val fw = state.templates.walk?.firmware ?: state.templates.strength?.firmware
-                Text("1. Garmin Watch Templates", style = MaterialTheme.typography.labelLarge)
-                Text(
-                    text = if (state.templates.isReady) {
-                        "Walk: ${if (walkOk) "Ready ✓" else "Missing"}  •  Strength: ${if (strOk) "Ready ✓" else "Missing"}" +
-                            (if (prod != null) "  (product $prod, fw ${fw ?: "?"})" else "")
-                    } else {
-                        "Select a Walk + Strength \"Export Original\" .zip (or .fit) from Garmin Connect."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(onClick = onPickTemplates) {
-                    Text(if (state.templates.isReady) "Update Watch Templates" else "Select Watch Template .zip / .fit")
+            SetupStepRow(
+                stepNumber = 1,
+                done = state.templates.isReady,
+                title = "Garmin Watch Templates",
+                subtitle = if (state.templates.isReady) {
+                    val walkOk = state.templates.walk != null
+                    val strOk = state.templates.strength != null
+                    val prod = state.templates.walk?.productId ?: state.templates.strength?.productId
+                    val fw = state.templates.walk?.firmware ?: state.templates.strength?.firmware
+                    "Walk: ${if (walkOk) "Ready" else "Missing"} · Strength: ${if (strOk) "Ready" else "Missing"}" +
+                        (if (prod != null) " (product $prod, fw ${fw ?: "?"})" else "")
+                } else {
+                    "Pick a Walk + Strength \"Export Original\" .zip or .fit from Garmin Connect."
+                },
+            ) {
+                FilledTonalButton(onClick = onPickTemplates, shape = CircleShape) {
+                    Text(if (state.templates.isReady) "Update Templates" else "Select Template .zip / .fit")
                 }
             }
 
             // Step 2: Health Connect
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("2. Health Connect Access", style = MaterialTheme.typography.labelLarge)
-                when (state.hcAvailability) {
-                    HcAvailability.UNAVAILABLE -> Text(
-                        "Health Connect is not available on this device.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    HcAvailability.UPDATE_REQUIRED -> Text(
-                        "Health Connect needs an update from Google Play.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    HcAvailability.AVAILABLE -> {
-                        if (state.hasPermissions) {
-                            Text(
-                                "Permissions granted ✓" +
-                                    if (state.hasBackgroundPermission) " (background enabled)" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        } else {
-                            Text(
-                                "Grant read access to Exercise, Heart Rate, Steps, Distance, and Calories.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Button(onClick = onRequestPermissions) {
-                                Text("Grant Health Connect Permissions")
-                            }
-                        }
+            SetupStepRow(
+                stepNumber = 2,
+                done = state.hasPermissions,
+                title = "Health Connect",
+                subtitle = when (state.hcAvailability) {
+                    HcAvailability.UNAVAILABLE -> "Health Connect is not available on this device."
+                    HcAvailability.UPDATE_REQUIRED -> "Update Health Connect in Google Play."
+                    HcAvailability.AVAILABLE -> if (state.hasPermissions) {
+                        "Connected" + if (state.hasBackgroundPermission) " · background read enabled" else ""
+                    } else {
+                        "Grant access to Exercise, Heart Rate, Steps, Distance, and Calories."
+                    }
+                },
+            ) {
+                if (state.hcAvailability == HcAvailability.AVAILABLE && !state.hasPermissions) {
+                    Button(onClick = onRequestPermissions, shape = CircleShape) {
+                        Text("Grant Permissions")
                     }
                 }
             }
 
-            // Step 3: Garmin Connect Account (DI OAuth2)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("3. Garmin Connect Account", style = MaterialTheme.typography.labelLarge)
+            // Step 3: Garmin Connect
+            SetupStepRow(
+                stepNumber = 3,
+                done = state.garminSignedIn,
+                title = "Garmin Connect",
+                subtitle = if (state.garminSignedIn) {
+                    "Signed in · tokens auto-refresh (~30 days)"
+                } else {
+                    "Sign in once for 1-tap background uploads (supports MFA)."
+                },
+            ) {
                 if (state.garminSignedIn) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            "Connected ✓ (auto-refreshes ~30 days)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onSignOutGarmin) {
-                            Text("Sign out")
-                        }
+                    TextButton(onClick = onSignOutGarmin) {
+                        Text("Sign out")
                     }
                 } else {
-                    Text(
-                        "Sign in once for 1-tap background uploads directly to Garmin Connect (supports MFA).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Button(onClick = onSignInGarmin) {
-                        Text("Sign in to Garmin Connect")
+                    Button(onClick = onSignInGarmin, shape = CircleShape) {
+                        Text("Sign in to Garmin")
                     }
                 }
             }
 
-            // Step 4: Liftosaur (Optional — Strength sets, weights & auto-naming)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("4. Liftosaur (Strength Sets, Weights & Auto-Naming)", style = MaterialTheme.typography.labelLarge)
-                Text(
-                    text = if (state.liftosaurApiKey.isNotBlank()) {
-                        "Configured ✓ — Strength uploads auto-attach exercises, sets, reps, weights & workout name."
-                    } else {
-                        "Optional: paste your Liftosaur API key (lftsk_...) to populate Strength exercises, sets, reps, weights, and activity name."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (state.liftosaurApiKey.isNotBlank()) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                OutlinedTextField(
-                    value = keyDraft,
-                    onValueChange = { keyDraft = it },
-                    label = { Text("Liftosaur API Key") },
-                    placeholder = { Text("lftsk_...") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { onSaveLiftosaurKey(keyDraft.trim()) },
-                        enabled = !state.testingLiftosaur,
-                    ) {
-                        Text(if (state.testingLiftosaur) "Testing..." else "Save & Test")
-                    }
-                    if (state.liftosaurApiKey.isNotBlank()) {
-                        TextButton(
-                            onClick = {
-                                keyDraft = ""
-                                onSaveLiftosaurKey("")
-                            }
+            // Step 4: Liftosaur
+            SetupStepRow(
+                stepNumber = 4,
+                done = state.liftosaurApiKey.isNotBlank(),
+                title = "Liftosaur (Sets, Weights & Auto-Naming)",
+                subtitle = if (state.liftosaurApiKey.isNotBlank()) {
+                    "Connected · Strength workouts pair exercises, reps, weights & day name."
+                } else {
+                    "Paste your Liftosaur API key (lftsk_...) to enrich Strength lifts."
+                },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = keyDraft,
+                        onValueChange = { keyDraft = it },
+                        label = { Text("Liftosaur API Key") },
+                        placeholder = { Text("lftsk_...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { onSaveLiftosaurKey(keyDraft.trim()) },
+                            enabled = !state.testingLiftosaur,
+                            shape = CircleShape,
                         ) {
-                            Text("Clear")
+                            Text(if (state.testingLiftosaur) "Testing..." else "Save & Test")
+                        }
+                        if (state.liftosaurApiKey.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    keyDraft = ""
+                                    onSaveLiftosaurKey("")
+                                }
+                            ) {
+                                Text("Clear")
+                            }
                         }
                     }
                 }
@@ -468,10 +534,62 @@ private fun SetupCard(
 }
 
 @Composable
-private fun WorkoutCard(
+private fun SetupStepRow(
+    stepNumber: Int,
+    done: Boolean,
+    title: String,
+    subtitle: String,
+    action: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier.size(30.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (done) {
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Text(
+                        text = stepNumber.toString(),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            action()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WorkoutExpressiveCard(
     workout: WorkoutSummary,
     templatesReady: Boolean,
     garminSignedIn: Boolean,
+    liftosaurConfigured: Boolean,
     isBusy: Boolean,
     busyLabel: String,
     onUpload: () -> Unit,
@@ -481,84 +599,190 @@ private fun WorkoutCard(
     val localTime = remember(workout.startEpochMs, workout.utcOffsetSec) {
         val dt = Instant.ofEpochMilli(workout.startEpochMs)
             .atOffset(ZoneOffset.ofTotalSeconds(workout.utcOffsetSec))
-        dt.format(DateTimeFormatter.ofPattern("EEE, MMM d • h:mm a", Locale.getDefault()))
+        dt.format(DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault()))
     }
     val shortSource = remember(workout.sourcePackage) {
         workout.sourcePackage.substringAfterLast('.').ifBlank { workout.sourcePackage }
     }
+    val pairing = workout.liftosaurPairing
+    val displayTitle = pairing?.workoutName
+        ?: workout.title?.takeIf { it.isNotBlank() }
+        ?: workout.sport.name
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (workout.sport.moving) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    },
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(
-                        imageVector = if (workout.sport.moving) {
-                            Icons.AutoMirrored.Filled.DirectionsWalk
-                        } else {
-                            Icons.Default.FitnessCenter
-                        },
-                        contentDescription = workout.sport.name,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(8.dp).size(22.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (workout.sport.moving) {
+                                Icons.AutoMirrored.Filled.DirectionsWalk
+                            } else {
+                                Icons.Default.FitnessCenter
+                            },
+                            contentDescription = workout.sport.name,
+                            tint = if (workout.sport.moving) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            },
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = workout.title?.takeIf { it.isNotBlank() } ?: workout.sport.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (workout.alreadyExported) {
-                            Icon(
-                                Icons.Default.CheckCircle,
-                                contentDescription = "Uploaded",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
                     Text(
-                        text = "$localTime  •  $durMin min  •  $shortSource",
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "$localTime · $durMin min",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (workout.sport.moving) {
-                        Text(
-                            text = when {
-                                workout.hasRouteData -> "GPS route available"
-                                workout.needsRouteConsent -> "GPS route available (1-tap consent on upload)"
-                                else -> "No GPS route recorded"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                }
+                if (workout.alreadyExported) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.CloudDone,
+                                contentDescription = "Uploaded",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                "Synced",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
                     }
                 }
             }
 
+            // Metadata pills
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MetaPill(label = shortSource)
+                if (workout.sport.moving) {
+                    MetaPill(
+                        label = when {
+                            workout.hasRouteData -> "GPS Ready"
+                            workout.needsRouteConsent -> "GPS · 1-tap consent"
+                            else -> "No GPS"
+                        },
+                        highlighted = workout.hasRouteData || workout.needsRouteConsent,
+                    )
+                }
+            }
+
+            // Liftosaur Pairing Box on Strength workouts
+            if (!workout.sport.moving && liftosaurConfigured) {
+                if (pairing != null) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(top = 2.dp).size(18.dp),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Liftosaur paired · ${pairing.setCount} sets · ${pairing.exerciseNames.size} exercises",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                if (pairing.exerciseNames.isNotEmpty()) {
+                                    val preview = pairing.exerciseNames.take(4).joinToString(" · ") +
+                                        if (pairing.exerciseNames.size > 4) " +${pairing.exerciseNames.size - 4} more" else ""
+                                    Text(
+                                        text = preview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Link,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "No matching Liftosaur log found for this time window",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Action row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Button(
                     onClick = onUpload,
                     enabled = templatesReady && !isBusy,
-                    modifier = Modifier.weight(1f),
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f).height(46.dp),
                 ) {
                     if (isBusy) {
                         CircularProgressIndicator(
@@ -566,7 +790,7 @@ private fun WorkoutCard(
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(10.dp))
                         Text(busyLabel)
                     } else {
                         Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -580,13 +804,37 @@ private fun WorkoutCard(
                         )
                     }
                 }
-                IconButton(
+                FilledTonalIconButton(
                     onClick = onShare,
                     enabled = templatesReady && !isBusy,
+                    modifier = Modifier.size(46.dp),
                 ) {
                     Icon(Icons.Default.Share, contentDescription = "Share FIT file")
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MetaPill(label: String, highlighted: Boolean = false) {
+    Surface(
+        shape = CircleShape,
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.tertiaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (highlighted) {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
     }
 }

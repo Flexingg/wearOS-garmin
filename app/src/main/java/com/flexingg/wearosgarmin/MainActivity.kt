@@ -8,8 +8,8 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
@@ -26,12 +26,15 @@ import com.flexingg.wearosgarmin.fit.TemplateStore
 import com.flexingg.wearosgarmin.garmin.GarminAuthClient
 import com.flexingg.wearosgarmin.garmin.GarminUploadResult
 import com.flexingg.wearosgarmin.hc.HealthConnectRepo
+import com.flexingg.wearosgarmin.hc.LiftosaurPairingInfo
 import com.flexingg.wearosgarmin.hc.WorkoutSummary
 import com.flexingg.wearosgarmin.liftosaur.LiftosaurClient
+import com.flexingg.wearosgarmin.liftosaur.LiftosaurParser
 import com.flexingg.wearosgarmin.sync.AutoSyncPrefs
 import com.flexingg.wearosgarmin.ui.GarminLoginScreen
 import com.flexingg.wearosgarmin.ui.MainScreen
 import com.flexingg.wearosgarmin.ui.MainUiState
+import com.flexingg.wearosgarmin.ui.WearOsGarminTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -95,6 +98,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         hcRepo = HealthConnectRepo(this)
         templateStore = TemplateStore(this)
         garminAuth = GarminAuthClient(this)
@@ -102,7 +106,7 @@ class MainActivity : ComponentActivity() {
         autoSyncPrefs = AutoSyncPrefs(this)
 
         setContent {
-            MaterialTheme {
+            WearOsGarminTheme {
                 Surface {
                     if (showGarminLogin) {
                         GarminLoginScreen(
@@ -170,6 +174,7 @@ class MainActivity : ComponentActivity() {
             uiState = uiState.copy(testingLiftosaur = false)
             val msg = if (res.isSuccess) {
                 val n = res.getOrNull()?.size ?: 0
+                refreshAll()
                 "Liftosaur connected ✓ ($n recent workouts found)"
             } else {
                 "Liftosaur test failed: ${res.exceptionOrNull()?.message ?: "unknown error"}"
@@ -205,7 +210,7 @@ class MainActivity : ComponentActivity() {
             uiState = uiState.copy(autoSync = autoSyncPrefs.status())
             snackbarHostState.showSnackbar(
                 if (enabled) {
-                    "Auto-Sync enabled for new workouts (hourly, overlap-safe)"
+                    "Auto-Sync enabled for today's & new workouts (hourly, overlap-safe)"
                 } else {
                     "Auto-Sync turned off"
                 }
@@ -254,7 +259,44 @@ class MainActivity : ComponentActivity() {
             val workouts = if (hasPerms) {
                 try {
                     withContext(Dispatchers.IO) {
-                        hcRepo.listRecentWorkouts(daysBack = 30, exportedIds = autoSyncPrefs.exportedIds())
+                        val rawWorkouts = hcRepo.listRecentWorkouts(
+                            daysBack = 30,
+                            exportedIds = autoSyncPrefs.exportedIds()
+                        )
+                        val liftosaurRecords = if (liftosaur.isConfigured()) {
+                            liftosaur.fetchRecentHistory(limit = 20).getOrNull().orEmpty()
+                        } else {
+                            emptyList()
+                        }
+                        if (liftosaurRecords.isEmpty()) {
+                            rawWorkouts
+                        } else {
+                            rawWorkouts.map { w ->
+                                if (w.sport.moving) {
+                                    w
+                                } else {
+                                    val match = LiftosaurParser.matchAndBuildSets(
+                                        liftosaurRecords,
+                                        w.startEpochMs / 1000.0,
+                                        w.endEpochMs / 1000.0,
+                                    )
+                                    if (match != null) {
+                                        val exNames = match.sets
+                                            .mapNotNull { it.exerciseName }
+                                            .distinct()
+                                        w.copy(
+                                            liftosaurPairing = LiftosaurPairingInfo(
+                                                workoutName = match.activityName,
+                                                setCount = match.sets.size,
+                                                exerciseNames = exNames,
+                                            )
+                                        )
+                                    } else {
+                                        w
+                                    }
+                                }
+                            }
+                        }
                     }
                 } catch (e: Exception) {
                     snackbarHostState.showSnackbar("Health Connect read failed: ${e.message}")

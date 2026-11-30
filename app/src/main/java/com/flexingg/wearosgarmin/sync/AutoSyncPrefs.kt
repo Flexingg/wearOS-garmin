@@ -33,8 +33,12 @@ class AutoSyncPrefs(private val context: Context) {
     fun setEnabled(enabled: Boolean) {
         val editor = prefs.edit().putBoolean("auto_sync_enabled", enabled)
         if (enabled && prefs.getLong("auto_sync_since_ms", 0L) == 0L) {
-            // Only auto-sync workouts from when auto-sync was first enabled (no surprise backfill)
-            editor.putLong("auto_sync_since_ms", System.currentTimeMillis())
+            // Default to local start of today so a morning workout isn't skipped when turning Auto-Sync on
+            val startOfTodayMs = java.time.LocalDate.now()
+                .atStartOfDay(java.time.ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli()
+            editor.putLong("auto_sync_since_ms", startOfTodayMs)
         }
         editor.apply()
         if (enabled) schedulePeriodic() else cancelPeriodic()

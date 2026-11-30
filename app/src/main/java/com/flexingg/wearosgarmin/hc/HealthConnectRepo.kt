@@ -70,10 +70,12 @@ class HealthConnectRepo(private val context: Context) {
         return records
             .filter { it.metadata.dataOrigin.packageName !in FitMappings.EXCLUDED_PACKAGES }
             .mapNotNull { rec ->
-                val sport = FitMappings.SUPPORTED_HC_EXERCISE_TYPES[rec.exerciseType] ?: return@mapNotNull null
+                val routeRes = rec.exerciseRouteResult
+                val hasAnyRoute = routeRes is ExerciseRouteResult.Data || routeRes is ExerciseRouteResult.ConsentRequired
+                val sport = FitMappings.resolveSport(rec.exerciseType, rec.title, hasAnyRoute)
+                    ?: return@mapNotNull null
                 val offset = rec.startZoneOffset?.totalSeconds
                     ?: ZoneId.systemDefault().rules.getOffset(rec.startTime).totalSeconds
-                val routeRes = rec.exerciseRouteResult
                 WorkoutSummary(
                     id = rec.metadata.id,
                     sport = sport,

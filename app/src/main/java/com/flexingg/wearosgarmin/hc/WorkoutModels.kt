@@ -36,6 +36,12 @@ data class SessionData(
     val hrMaxGapSec: Double = 10.0,
 )
 
+data class LiftosaurPairingInfo(
+    val workoutName: String?,
+    val setCount: Int,
+    val exerciseNames: List<String>,
+)
+
 data class WorkoutSummary(
     val id: String,
     val sport: FitSportSpec,
@@ -47,4 +53,5 @@ data class WorkoutSummary(
     val needsRouteConsent: Boolean,
     val hasRouteData: Boolean,
     val alreadyExported: Boolean = false,
+    val liftosaurPairing: LiftosaurPairingInfo? = null,
 )
