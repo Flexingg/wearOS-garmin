@@ -19,12 +19,13 @@ import androidx.health.connect.client.records.ExerciseRoute
 import androidx.lifecycle.lifecycleScope
 import com.flexingg.wearosgarmin.fit.FitBuilder
 import com.flexingg.wearosgarmin.fit.TemplateStore
+import com.flexingg.wearosgarmin.garmin.GarminAuthClient
+import com.flexingg.wearosgarmin.garmin.GarminUploadResult
 import com.flexingg.wearosgarmin.hc.HealthConnectRepo
 import com.flexingg.wearosgarmin.hc.WorkoutSummary
-import com.flexingg.wearosgarmin.ui.GarminImportScreen
+import com.flexingg.wearosgarmin.ui.GarminLoginScreen
 import com.flexingg.wearosgarmin.ui.MainScreen
 import com.flexingg.wearosgarmin.ui.MainUiState
-import com.flexingg.wearosgarmin.ui.PendingImport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,10 +39,12 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var hcRepo: HealthConnectRepo
     private lateinit var templateStore: TemplateStore
+    private lateinit var garminAuth: GarminAuthClient
     private val snackbarHostState = SnackbarHostState()
 
     private var uiState by mutableStateOf(MainUiState())
-    private var pendingImport by mutableStateOf<PendingImport?>(null)
+    private var showGarminLogin by mutableStateOf(false)
+    private var pendingUploadAfterLogin: WorkoutSummary? = null
 
     private var routeConsentWorkout: WorkoutSummary? = null
     private var routeConsentShareOnly: Boolean = false
@@ -84,21 +87,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         hcRepo = HealthConnectRepo(this)
         templateStore = TemplateStore(this)
+        garminAuth = GarminAuthClient(this)
 
         setContent {
             MaterialTheme {
                 Surface {
-                    val activeImport = pendingImport
-                    if (activeImport != null) {
-                        GarminImportScreen(
-                            pending = activeImport,
-                            onClose = { pendingImport = null },
-                            onMarkImported = {
-                                markExported(activeImport.workoutId)
-                                pendingImport = null
-                                refreshAll()
+                    if (showGarminLogin) {
+                        GarminLoginScreen(
+                            onTicketCaptured = { ticket -> handleServiceTicket(ticket) },
+                            onClose = {
+                                showGarminLogin = false
+                                pendingUploadAfterLogin = null
                             },
-                            onShareFit = { shareFitUri(activeImport.fileUri, activeImport.fileName) },
                         )
                     } else {
                         MainScreen(
@@ -108,8 +108,16 @@ class MainActivity : ComponentActivity() {
                             onRequestPermissions = {
                                 requestPermissionsLauncher.launch(hcRepo.requiredPermissions)
                             },
+                            onSignInGarmin = { showGarminLogin = true },
+                            onSignOutGarmin = {
+                                garminAuth.signOut()
+                                uiState = uiState.copy(garminSignedIn = false)
+                                lifecycleScope.launch {
+                                    snackbarHostState.showSnackbar("Signed out of Garmin Connect")
+                                }
+                            },
                             onRefresh = { refreshAll() },
-                            onImportWorkout = { startExport(it, shareOnly = false) },
+                            onUploadWorkout = { startExport(it, shareOnly = false) },
                             onShareWorkout = { startExport(it, shareOnly = true) },
                         )
                     }
@@ -123,11 +131,34 @@ class MainActivity : ComponentActivity() {
         refreshAll()
     }
 
+    private fun handleServiceTicket(ticket: String) {
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) { garminAuth.exchangeServiceTicket(ticket) }
+            showGarminLogin = false
+            if (res.isSuccess) {
+                uiState = uiState.copy(garminSignedIn = true)
+                val queued = pendingUploadAfterLogin
+                pendingUploadAfterLogin = null
+                if (queued != null) {
+                    startExport(queued, shareOnly = false)
+                } else {
+                    snackbarHostState.showSnackbar("Connected to Garmin Connect ✓")
+                }
+            } else {
+                pendingUploadAfterLogin = null
+                snackbarHostState.showSnackbar(
+                    "Garmin sign-in failed: ${res.exceptionOrNull()?.message ?: "unknown error"}"
+                )
+            }
+        }
+    }
+
     private fun refreshAll() {
         lifecycleScope.launch {
             uiState = uiState.copy(isLoading = true)
             val avail = hcRepo.availability()
             val tplStatus = withContext(Dispatchers.IO) { templateStore.status() }
+            val signedIn = garminAuth.isSignedIn()
             val hasPerms = try {
                 hcRepo.hasAllPermissions()
             } catch (_: Exception) {
@@ -149,6 +180,7 @@ class MainActivity : ComponentActivity() {
                 hcAvailability = avail,
                 hasPermissions = hasPerms,
                 templates = tplStatus,
+                garminSignedIn = signedIn,
                 workouts = workouts,
                 isLoading = false,
             )
@@ -160,6 +192,11 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 snackbarHostState.showSnackbar("Select at least one Venu 2 watch template first")
             }
+            return
+        }
+        if (!shareOnly && !garminAuth.isSignedIn()) {
+            pendingUploadAfterLogin = workout
+            showGarminLogin = true
             return
         }
         if (workout.sport.moving && workout.needsRouteConsent) {
@@ -177,9 +214,12 @@ class MainActivity : ComponentActivity() {
         shareOnly: Boolean,
     ) {
         lifecycleScope.launch {
-            uiState = uiState.copy(busyWorkoutId = workout.id)
+            uiState = uiState.copy(
+                busyWorkoutId = workout.id,
+                busyLabel = if (shareOnly) "Building FIT..." else "Building FIT...",
+            )
             try {
-                val result = withContext(Dispatchers.IO) {
+                val (fileName, fitBytes, outFile, summary) = withContext(Dispatchers.IO) {
                     val session = hcRepo.loadSessionData(workout, consentedRoute)
                     val tStatus = templateStore.status()
                     val primary = if (session.sport.moving) {
@@ -199,38 +239,53 @@ class MainActivity : ComponentActivity() {
                     val stamp = Instant.ofEpochMilli(workout.startEpochMs)
                         .atOffset(ZoneOffset.ofTotalSeconds(workout.utcOffsetSec))
                         .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmm", Locale.US))
-                    val fileName = "${session.sport.key}_${stamp}.fit"
-                    val outFile = File(exportsDir, fileName)
-                    outFile.writeBytes(built.bytes)
+                    val name = "${session.sport.key}_${stamp}.fit"
+                    val file = File(exportsDir, name)
+                    file.writeBytes(built.bytes)
 
-                    val uri = FileProvider.getUriForFile(
-                        this@MainActivity,
-                        "${packageName}.fileprovider",
-                        outFile,
-                    )
                     val distText = if (session.sport.moving) {
-                        String.format(Locale.US, "%.2f km • ", built.distanceMeters / 1000.0)
+                        String.format(Locale.US, "%.2f km, ", built.distanceMeters / 1000.0)
                     } else {
                         ""
                     }
-                    val summary = "${session.sport.name} • $distText${built.hrSamples} HR pts • ${built.recordCount / 60} min"
-                    PendingImport(
-                        workoutId = workout.id,
-                        fileName = fileName,
-                        fileUri = uri,
-                        summary = summary,
-                    )
+                    Quad(name, built.bytes, file, "$distText${built.hrSamples} HR pts")
                 }
 
                 if (shareOnly) {
+                    val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", outFile)
                     markExported(workout.id)
-                    shareFitUri(result.fileUri, result.fileName)
+                    shareFitUri(uri, fileName)
                     refreshAll()
-                } else {
-                    pendingImport = result
+                    return@launch
+                }
+
+                uiState = uiState.copy(busyLabel = "Uploading...")
+                val uploadRes = withContext(Dispatchers.IO) {
+                    garminAuth.uploadFit(fitBytes, fileName)
+                }
+                when (uploadRes) {
+                    is GarminUploadResult.Success -> {
+                        markExported(workout.id)
+                        refreshAll()
+                        snackbarHostState.showSnackbar("Uploaded $fileName ($summary) ✓")
+                    }
+                    is GarminUploadResult.Duplicate -> {
+                        markExported(workout.id)
+                        refreshAll()
+                        snackbarHostState.showSnackbar("Already in Garmin Connect (duplicate)")
+                    }
+                    is GarminUploadResult.AuthRequired -> {
+                        uiState = uiState.copy(garminSignedIn = false)
+                        pendingUploadAfterLogin = workout
+                        showGarminLogin = true
+                        snackbarHostState.showSnackbar(uploadRes.reason)
+                    }
+                    is GarminUploadResult.Error -> {
+                        snackbarHostState.showSnackbar(uploadRes.message)
+                    }
                 }
             } catch (e: Exception) {
-                snackbarHostState.showSnackbar("Failed to build FIT: ${e.message}")
+                snackbarHostState.showSnackbar("Failed: ${e.message}")
             } finally {
                 uiState = uiState.copy(busyWorkoutId = null)
             }
@@ -254,4 +309,6 @@ class MainActivity : ComponentActivity() {
         val updated = HashSet(exportedIds()).apply { add(id) }
         prefs.edit().putStringSet("exported_ids", updated).apply()
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 }

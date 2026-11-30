@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,11 +16,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,6 +36,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,9 +59,11 @@ data class MainUiState(
     val hcAvailability: HcAvailability = HcAvailability.AVAILABLE,
     val hasPermissions: Boolean = false,
     val templates: TemplateStatus = TemplateStatus(null, null),
+    val garminSignedIn: Boolean = false,
     val workouts: List<WorkoutSummary> = emptyList(),
     val isLoading: Boolean = false,
     val busyWorkoutId: String? = null,
+    val busyLabel: String = "Uploading...",
 )
 
 enum class SportFilter(val label: String) {
@@ -77,14 +79,16 @@ fun MainScreen(
     snackbarHostState: SnackbarHostState,
     onPickTemplates: () -> Unit,
     onRequestPermissions: () -> Unit,
+    onSignInGarmin: () -> Unit,
+    onSignOutGarmin: () -> Unit,
     onRefresh: () -> Unit,
-    onImportWorkout: (WorkoutSummary) -> Unit,
+    onUploadWorkout: (WorkoutSummary) -> Unit,
     onShareWorkout: (WorkoutSummary) -> Unit,
 ) {
     var filter by remember { mutableStateOf(SportFilter.ALL) }
     var showSetupExpanded by remember { mutableStateOf(false) }
 
-    val setupComplete = state.templates.isReady && state.hasPermissions
+    val setupComplete = state.templates.isReady && state.hasPermissions && state.garminSignedIn
     val filteredWorkouts = remember(state.workouts, filter) {
         when (filter) {
             SportFilter.ALL -> state.workouts
@@ -124,6 +128,8 @@ fun MainScreen(
                         state = state,
                         onPickTemplates = onPickTemplates,
                         onRequestPermissions = onRequestPermissions,
+                        onSignInGarmin = onSignInGarmin,
+                        onSignOutGarmin = onSignOutGarmin,
                     )
                 }
             }
@@ -189,8 +195,10 @@ fun MainScreen(
                     WorkoutCard(
                         workout = workout,
                         templatesReady = state.templates.isReady,
+                        garminSignedIn = state.garminSignedIn,
                         isBusy = state.busyWorkoutId == workout.id,
-                        onImport = { onImportWorkout(workout) },
+                        busyLabel = state.busyLabel,
+                        onUpload = { onUploadWorkout(workout) },
                         onShare = { onShareWorkout(workout) },
                     )
                 }
@@ -204,6 +212,8 @@ private fun SetupCard(
     state: MainUiState,
     onPickTemplates: () -> Unit,
     onRequestPermissions: () -> Unit,
+    onSignInGarmin: () -> Unit,
+    onSignOutGarmin: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -213,7 +223,7 @@ private fun SetupCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("One-time Setup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
@@ -223,10 +233,7 @@ private fun SetupCard(
                 val strOk = state.templates.strength != null
                 val prod = state.templates.walk?.productId ?: state.templates.strength?.productId
                 val fw = state.templates.walk?.firmware ?: state.templates.strength?.firmware
-                Text(
-                    text = "1. Garmin Watch Templates",
-                    style = MaterialTheme.typography.labelLarge,
-                )
+                Text("1. Garmin Watch Templates", style = MaterialTheme.typography.labelLarge)
                 Text(
                     text = if (state.templates.isReady) {
                         "Walk: ${if (walkOk) "Ready ✓" else "Missing"}  •  Strength: ${if (strOk) "Ready ✓" else "Missing"}" +
@@ -244,10 +251,7 @@ private fun SetupCard(
 
             // Step 2: Health Connect
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "2. Health Connect Access",
-                    style = MaterialTheme.typography.labelLarge,
-                )
+                Text("2. Health Connect Access", style = MaterialTheme.typography.labelLarge)
                 when (state.hcAvailability) {
                     HcAvailability.UNAVAILABLE -> Text(
                         "Health Connect is not available on this device.",
@@ -279,6 +283,36 @@ private fun SetupCard(
                     }
                 }
             }
+
+            // Step 3: Garmin Connect Account (DI OAuth2)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("3. Garmin Connect Account", style = MaterialTheme.typography.labelLarge)
+                if (state.garminSignedIn) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Connected ✓ (auto-refreshes ~30 days)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onSignOutGarmin) {
+                            Text("Sign out")
+                        }
+                    }
+                } else {
+                    Text(
+                        "Sign in once for 1-tap background uploads directly to Garmin Connect (supports MFA).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(onClick = onSignInGarmin) {
+                        Text("Sign in to Garmin Connect")
+                    }
+                }
+            }
         }
     }
 }
@@ -287,8 +321,10 @@ private fun SetupCard(
 private fun WorkoutCard(
     workout: WorkoutSummary,
     templatesReady: Boolean,
+    garminSignedIn: Boolean,
     isBusy: Boolean,
-    onImport: () -> Unit,
+    busyLabel: String,
+    onUpload: () -> Unit,
     onShare: () -> Unit,
 ) {
     val durMin = ((workout.endEpochMs - workout.startEpochMs) / 60000L).coerceAtLeast(1)
@@ -339,7 +375,7 @@ private fun WorkoutCard(
                         if (workout.alreadyExported) {
                             Icon(
                                 Icons.Default.CheckCircle,
-                                contentDescription = "Exported",
+                                contentDescription = "Uploaded",
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -354,7 +390,7 @@ private fun WorkoutCard(
                         Text(
                             text = when {
                                 workout.hasRouteData -> "GPS route available"
-                                workout.needsRouteConsent -> "GPS route available (1-tap consent on import)"
+                                workout.needsRouteConsent -> "GPS route available (1-tap consent on upload)"
                                 else -> "No GPS route recorded"
                             },
                             style = MaterialTheme.typography.labelSmall,
@@ -370,7 +406,7 @@ private fun WorkoutCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Button(
-                    onClick = onImport,
+                    onClick = onUpload,
                     enabled = templatesReady && !isBusy,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -381,11 +417,17 @@ private fun WorkoutCard(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Building FIT...")
+                        Text(busyLabel)
                     } else {
-                        Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(if (workout.alreadyExported) "Re-import to Garmin" else "Import to Garmin")
+                        Text(
+                            when {
+                                !garminSignedIn -> "Sign in & Upload"
+                                workout.alreadyExported -> "Re-upload to Garmin"
+                                else -> "Upload to Garmin"
+                            }
+                        )
                     }
                 }
                 IconButton(
