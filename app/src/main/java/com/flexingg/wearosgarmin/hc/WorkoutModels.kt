@@ -13,6 +13,8 @@ data class WorkoutSet(
     val segmentType: Int?,
     val reps: Int?,
     val weightKg: Double? = null,
+    val exerciseName: String? = null,
+    val weightUnit: String = "lb",
 )
 
 data class SessionData(

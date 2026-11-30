@@ -1,7 +1,10 @@
 package com.flexingg.wearosgarmin
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +15,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.contracts.ExerciseRouteRequestContract
@@ -23,6 +27,8 @@ import com.flexingg.wearosgarmin.garmin.GarminAuthClient
 import com.flexingg.wearosgarmin.garmin.GarminUploadResult
 import com.flexingg.wearosgarmin.hc.HealthConnectRepo
 import com.flexingg.wearosgarmin.hc.WorkoutSummary
+import com.flexingg.wearosgarmin.liftosaur.LiftosaurClient
+import com.flexingg.wearosgarmin.sync.AutoSyncPrefs
 import com.flexingg.wearosgarmin.ui.GarminLoginScreen
 import com.flexingg.wearosgarmin.ui.MainScreen
 import com.flexingg.wearosgarmin.ui.MainUiState
@@ -40,6 +46,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var hcRepo: HealthConnectRepo
     private lateinit var templateStore: TemplateStore
     private lateinit var garminAuth: GarminAuthClient
+    private lateinit var liftosaur: LiftosaurClient
+    private lateinit var autoSyncPrefs: AutoSyncPrefs
     private val snackbarHostState = SnackbarHostState()
 
     private var uiState by mutableStateOf(MainUiState())
@@ -49,13 +57,15 @@ class MainActivity : ComponentActivity() {
     private var routeConsentWorkout: WorkoutSummary? = null
     private var routeConsentShareOnly: Boolean = false
 
-    private val prefs by lazy { getSharedPreferences("wearos_garmin", MODE_PRIVATE) }
-
     private val requestPermissionsLauncher = registerForActivityResult(
         PermissionController.createRequestPermissionResultContract()
     ) { _ ->
         refreshAll()
     }
+
+    private val requestNotificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     private val pickTemplatesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -88,6 +98,8 @@ class MainActivity : ComponentActivity() {
         hcRepo = HealthConnectRepo(this)
         templateStore = TemplateStore(this)
         garminAuth = GarminAuthClient(this)
+        liftosaur = LiftosaurClient(this)
+        autoSyncPrefs = AutoSyncPrefs(this)
 
         setContent {
             MaterialTheme {
@@ -106,14 +118,28 @@ class MainActivity : ComponentActivity() {
                             snackbarHostState = snackbarHostState,
                             onPickTemplates = { pickTemplatesLauncher.launch(arrayOf("*/*")) },
                             onRequestPermissions = {
-                                requestPermissionsLauncher.launch(hcRepo.requiredPermissions)
+                                requestPermissionsLauncher.launch(
+                                    hcRepo.requiredPermissions + hcRepo.backgroundReadPermission
+                                )
                             },
                             onSignInGarmin = { showGarminLogin = true },
                             onSignOutGarmin = {
                                 garminAuth.signOut()
-                                uiState = uiState.copy(garminSignedIn = false)
+                                autoSyncPrefs.setEnabled(false)
+                                uiState = uiState.copy(
+                                    garminSignedIn = false,
+                                    autoSync = autoSyncPrefs.status(),
+                                )
                                 lifecycleScope.launch {
                                     snackbarHostState.showSnackbar("Signed out of Garmin Connect")
+                                }
+                            },
+                            onSaveLiftosaurKey = { key -> saveAndTestLiftosaur(key) },
+                            onToggleAutoSync = { enabled -> toggleAutoSync(enabled) },
+                            onSyncNow = {
+                                autoSyncPrefs.runOnceNow()
+                                lifecycleScope.launch {
+                                    snackbarHostState.showSnackbar("Background sync triggered")
                                 }
                             },
                             onRefresh = { refreshAll() },
@@ -129,6 +155,62 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshAll()
+    }
+
+    private fun saveAndTestLiftosaur(key: String) {
+        liftosaur.setApiKey(key)
+        uiState = uiState.copy(liftosaurApiKey = key)
+        if (key.isBlank()) {
+            lifecycleScope.launch { snackbarHostState.showSnackbar("Liftosaur API key cleared") }
+            return
+        }
+        lifecycleScope.launch {
+            uiState = uiState.copy(testingLiftosaur = true)
+            val res = withContext(Dispatchers.IO) { liftosaur.fetchRecentHistory(limit = 5) }
+            uiState = uiState.copy(testingLiftosaur = false)
+            val msg = if (res.isSuccess) {
+                val n = res.getOrNull()?.size ?: 0
+                "Liftosaur connected ✓ ($n recent workouts found)"
+            } else {
+                "Liftosaur test failed: ${res.exceptionOrNull()?.message ?: "unknown error"}"
+            }
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    private fun toggleAutoSync(enabled: Boolean) {
+        lifecycleScope.launch {
+            if (enabled) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+                val hasBg = try {
+                    hcRepo.hasBackgroundReadPermission()
+                } catch (_: Exception) {
+                    false
+                }
+                if (!hasBg) {
+                    requestPermissionsLauncher.launch(
+                        hcRepo.requiredPermissions + hcRepo.backgroundReadPermission
+                    )
+                }
+            }
+            autoSyncPrefs.setEnabled(enabled)
+            uiState = uiState.copy(autoSync = autoSyncPrefs.status())
+            snackbarHostState.showSnackbar(
+                if (enabled) {
+                    "Auto-Sync enabled for new workouts (hourly, overlap-safe)"
+                } else {
+                    "Auto-Sync turned off"
+                }
+            )
+        }
     }
 
     private fun handleServiceTicket(ticket: String) {
@@ -164,10 +246,15 @@ class MainActivity : ComponentActivity() {
             } catch (_: Exception) {
                 false
             }
+            val hasBg = try {
+                hcRepo.hasBackgroundReadPermission()
+            } catch (_: Exception) {
+                false
+            }
             val workouts = if (hasPerms) {
                 try {
                     withContext(Dispatchers.IO) {
-                        hcRepo.listRecentWorkouts(daysBack = 30, exportedIds = exportedIds())
+                        hcRepo.listRecentWorkouts(daysBack = 30, exportedIds = autoSyncPrefs.exportedIds())
                     }
                 } catch (e: Exception) {
                     snackbarHostState.showSnackbar("Health Connect read failed: ${e.message}")
@@ -179,8 +266,11 @@ class MainActivity : ComponentActivity() {
             uiState = uiState.copy(
                 hcAvailability = avail,
                 hasPermissions = hasPerms,
+                hasBackgroundPermission = hasBg,
                 templates = tplStatus,
                 garminSignedIn = signedIn,
+                liftosaurApiKey = liftosaur.getApiKey(),
+                autoSync = autoSyncPrefs.status(),
                 workouts = workouts,
                 isLoading = false,
             )
@@ -214,13 +304,23 @@ class MainActivity : ComponentActivity() {
         shareOnly: Boolean,
     ) {
         lifecycleScope.launch {
-            uiState = uiState.copy(
-                busyWorkoutId = workout.id,
-                busyLabel = if (shareOnly) "Building FIT..." else "Building FIT...",
-            )
+            uiState = uiState.copy(busyWorkoutId = workout.id, busyLabel = "Building FIT...")
             try {
-                val (fileName, fitBytes, outFile, summary) = withContext(Dispatchers.IO) {
-                    val session = hcRepo.loadSessionData(workout, consentedRoute)
+                val builtBundle = withContext(Dispatchers.IO) {
+                    var session = hcRepo.loadSessionData(workout, consentedRoute)
+                    var customName: String? = null
+                    var liftosaurSetsCount = 0
+                    if (!session.sport.moving && liftosaur.isConfigured()) {
+                        val match = liftosaur.findMatchForWorkout(session.startSec, session.endSec)
+                        if (match != null) {
+                            if (match.sets.isNotEmpty()) {
+                                session = session.copy(sets = match.sets)
+                                liftosaurSetsCount = match.sets.size
+                            }
+                            customName = match.activityName
+                        }
+                    }
+
                     val tStatus = templateStore.status()
                     val primary = if (session.sport.moving) {
                         tStatus.walk ?: tStatus.strength
@@ -243,34 +343,49 @@ class MainActivity : ComponentActivity() {
                     val file = File(exportsDir, name)
                     file.writeBytes(built.bytes)
 
-                    val distText = if (session.sport.moving) {
-                        String.format(Locale.US, "%.2f km, ", built.distanceMeters / 1000.0)
-                    } else {
-                        ""
+                    val detail = buildString {
+                        if (session.sport.moving) {
+                            append(String.format(Locale.US, "%.2f km, ", built.distanceMeters / 1000.0))
+                        }
+                        if (liftosaurSetsCount > 0) {
+                            append("$liftosaurSetsCount sets, ")
+                        }
+                        append("${built.hrSamples} HR pts")
                     }
-                    Quad(name, built.bytes, file, "$distText${built.hrSamples} HR pts")
+                    BuiltBundle(name, built.bytes, file, customName, detail)
                 }
 
                 if (shareOnly) {
-                    val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", outFile)
-                    markExported(workout.id)
-                    shareFitUri(uri, fileName)
+                    val uri = FileProvider.getUriForFile(
+                        this@MainActivity,
+                        "${packageName}.fileprovider",
+                        builtBundle.file
+                    )
+                    autoSyncPrefs.markExported(workout.id)
+                    shareFitUri(uri, builtBundle.fileName)
                     refreshAll()
                     return@launch
                 }
 
                 uiState = uiState.copy(busyLabel = "Uploading...")
+                val startSec = workout.startEpochMs / 1000L
                 val uploadRes = withContext(Dispatchers.IO) {
-                    garminAuth.uploadFit(fitBytes, fileName)
+                    garminAuth.uploadFit(
+                        fitBytes = builtBundle.bytes,
+                        fileName = builtBundle.fileName,
+                        customActivityName = builtBundle.customName,
+                        startEpochSec = startSec,
+                    )
                 }
                 when (uploadRes) {
                     is GarminUploadResult.Success -> {
-                        markExported(workout.id)
+                        autoSyncPrefs.markExported(workout.id)
                         refreshAll()
-                        snackbarHostState.showSnackbar("Uploaded $fileName ($summary) ✓")
+                        val titlePart = uploadRes.renamedTo?.let { "\"$it\"" } ?: builtBundle.fileName
+                        snackbarHostState.showSnackbar("Uploaded $titlePart (${builtBundle.detail}) ✓")
                     }
                     is GarminUploadResult.Duplicate -> {
-                        markExported(workout.id)
+                        autoSyncPrefs.markExported(workout.id)
                         refreshAll()
                         snackbarHostState.showSnackbar("Already in Garmin Connect (duplicate)")
                     }
@@ -302,13 +417,11 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(intent, "Share $fileName"))
     }
 
-    private fun exportedIds(): Set<String> =
-        prefs.getStringSet("exported_ids", emptySet()).orEmpty()
-
-    private fun markExported(id: String) {
-        val updated = HashSet(exportedIds()).apply { add(id) }
-        prefs.edit().putStringSet("exported_ids", updated).apply()
-    }
-
-    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class BuiltBundle(
+        val fileName: String,
+        val bytes: ByteArray,
+        val file: File,
+        val customName: String?,
+        val detail: String,
+    )
 }

@@ -82,8 +82,93 @@ object FitMappings {
         50 to "sit_up", 51 to "squat", 63 to "core", 65 to "olympic_lift",
     )
 
+    private val LIFTOSAUR_TO_FIT: List<Pair<String, String>> = listOf(
+        "incline bench" to "bench_press",
+        "decline bench" to "bench_press",
+        "bench press" to "bench_press",
+        "chest press" to "bench_press",
+        "floor press" to "bench_press",
+        "romanian deadlift" to "deadlift",
+        "rdl" to "deadlift",
+        "sumo deadlift" to "deadlift",
+        "deadlift" to "deadlift",
+        "front squat" to "squat",
+        "goblet squat" to "squat",
+        "bulgarian split squat" to "lunge",
+        "split squat" to "lunge",
+        "hack squat" to "squat",
+        "leg press" to "squat",
+        "squat" to "squat",
+        "overhead press" to "shoulder_press",
+        "shoulder press" to "shoulder_press",
+        "arnold press" to "shoulder_press",
+        "military press" to "shoulder_press",
+        "lateral raise" to "lateral_raise",
+        "front raise" to "lateral_raise",
+        "rear delt" to "flye",
+        "face pull" to "row",
+        "chest fly" to "flye",
+        "pec deck" to "flye",
+        "fly" to "flye",
+        "hammer curl" to "curl",
+        "preacher curl" to "curl",
+        "bicep curl" to "curl",
+        "curl" to "curl",
+        "tricep" to "triceps_extension",
+        "skullcrusher" to "triceps_extension",
+        "pushdown" to "triceps_extension",
+        "dip" to "triceps_extension",
+        "chin up" to "pull_up",
+        "pull up" to "pull_up",
+        "lat pulldown" to "pull_up",
+        "pulldown" to "pull_up",
+        "pendlay row" to "row",
+        "bent over row" to "row",
+        "cable row" to "row",
+        "seated row" to "row",
+        "t-bar row" to "row",
+        "row" to "row",
+        "push up" to "push_up",
+        "lunge" to "lunge",
+        "step up" to "lunge",
+        "leg curl" to "leg_curl",
+        "hamstring curl" to "leg_curl",
+        "leg extension" to "squat",
+        "calf raise" to "calf_raise",
+        "hip thrust" to "hip_raise",
+        "glute bridge" to "hip_raise",
+        "shrug" to "shrug",
+        "plank" to "plank",
+        "crunch" to "crunch",
+        "sit up" to "sit_up",
+        "leg raise" to "leg_raise",
+        "hanging knee" to "leg_raise",
+        "back extension" to "hyperextension",
+        "hyperextension" to "hyperextension",
+        "kettlebell swing" to "hip_swing",
+        "farmer" to "carry",
+        "clean" to "olympic_lift",
+        "snatch" to "olympic_lift",
+        "cable crunch" to "crunch",
+        "ab wheel" to "core",
+        "pallof" to "core",
+    )
+
     fun segmentTypeToFitCategory(segmentType: Int?): Int {
         val name = segmentType?.let { HC_SEGMENT_TO_FIT[it] } ?: "unknown"
         return FIT_CATEGORY[name] ?: 65534
+    }
+
+    fun exerciseNameToFitCategory(exerciseName: String?): Int {
+        if (exerciseName.isNullOrBlank()) return 65534
+        val s = exerciseName.trim().lowercase()
+        FIT_CATEGORY[s]?.let { return it }
+        val base = s.substringBefore(',').trim()
+        for ((kw, cat) in LIFTOSAUR_TO_FIT) {
+            if (kw in base || kw in s) {
+                return FIT_CATEGORY[cat] ?: 65534
+            }
+        }
+        return 65534
     }
 }

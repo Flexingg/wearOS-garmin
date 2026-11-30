@@ -8,8 +8,14 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 data class GarminTokens(
     val accessToken: String,
@@ -21,8 +27,19 @@ data class GarminTokens(
         nowEpochSec >= (expiresAtEpochSec - 60L)
 }
 
+data class GarminActivityRef(
+    val activityId: Long,
+    val activityName: String,
+    val startEpochSec: Long,
+    val durationSec: Double,
+)
+
 sealed class GarminUploadResult {
-    data class Success(val message: String) : GarminUploadResult()
+    data class Success(
+        val message: String,
+        val activityId: Long? = null,
+        val renamedTo: String? = null,
+    ) : GarminUploadResult()
     data object Duplicate : GarminUploadResult()
     data class AuthRequired(val reason: String) : GarminUploadResult()
     data class Error(val message: String) : GarminUploadResult()
@@ -36,9 +53,14 @@ class GarminAuthClient(context: Context) {
         const val SERVICE_URL = "https://mobile.integration.garmin.com/gcm/android"
         private const val DI_TOKEN_URL = "https://diauth.garmin.com/di-oauth2-service/oauth/token"
         private const val UPLOAD_FIT_URL = "https://connectapi.garmin.com/upload-service/upload/.fit"
+        private const val ACTIVITY_SEARCH_URL =
+            "https://connectapi.garmin.com/activitylist-service/activities/search/activities"
+        private const val ACTIVITY_SERVICE_URL = "https://connectapi.garmin.com/activity-service/activity"
         private const val GRANT_SERVICE_TICKET =
             "https://connectapi.garmin.com/di-oauth2-service/oauth/grant/service_ticket"
         private const val USER_AGENT = "GCM-Android-5.7.2.1"
+
+        private val GMT_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
         private val CLIENT_IDS = listOf(
             "GARMIN_CONNECT_MOBILE_ANDROID_DI_2025Q2",
@@ -129,7 +151,6 @@ class GarminAuthClient(context: Context) {
             http.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (resp.isSuccessful) {
-                    // Always persist rotated refresh_token!
                     val updated = parseTokenResponse(raw, current.clientId, fallbackRefresh = current.refreshToken)
                     saveTokens(updated)
                     Result.success(updated)
@@ -142,30 +163,78 @@ class GarminAuthClient(context: Context) {
         }
     }
 
-    fun uploadFit(fitBytes: ByteArray, fileName: String): GarminUploadResult {
-        var tokens = loadTokens()
-            ?: return GarminUploadResult.AuthRequired("Sign in to Garmin Connect first")
-
+    private fun validAccessToken(): Pair<GarminTokens?, String?> {
+        var tokens = loadTokens() ?: return null to "Sign in to Garmin Connect first"
         if (tokens.isExpired()) {
             val refreshed = refreshTokens(tokens)
             if (refreshed.isSuccess) {
                 tokens = refreshed.getOrThrow()
             } else {
                 signOut()
+                return null to "Garmin session expired — please sign in again"
+            }
+        }
+        return tokens to null
+    }
+
+    fun findOverlappingActivity(
+        startEpochSec: Long,
+        durationSec: Double,
+        slackSec: Long = 60L,
+    ): GarminActivityRef? {
+        val (tokens, _) = validAccessToken()
+        if (tokens == null) return null
+        val activities = listActivitiesAround(tokens.accessToken, startEpochSec)
+        val endSec = startEpochSec + durationSec.toLong()
+        return activities.firstOrNull { a ->
+            val aEnd = a.startEpochSec + a.durationSec.toLong()
+            a.startEpochSec < endSec + slackSec && startEpochSec < aEnd + slackSec
+        }
+    }
+
+    fun uploadFit(
+        fitBytes: ByteArray,
+        fileName: String,
+        customActivityName: String? = null,
+        startEpochSec: Long? = null,
+    ): GarminUploadResult {
+        val (tokensInitial, err) = validAccessToken()
+        var tokens = tokensInitial ?: return GarminUploadResult.AuthRequired(err ?: "Sign in required")
+
+        var result = executeUpload(tokens.accessToken, fitBytes, fileName)
+        if (result is GarminUploadResult.AuthRequired) {
+            val refreshed = refreshTokens(tokens)
+            if (refreshed.isSuccess) {
+                tokens = refreshed.getOrThrow()
+                result = executeUpload(tokens.accessToken, fitBytes, fileName)
+            } else {
+                signOut()
                 return GarminUploadResult.AuthRequired("Garmin session expired — please sign in again")
             }
         }
 
-        val firstTry = executeUpload(tokens.accessToken, fitBytes, fileName)
-        if (firstTry is GarminUploadResult.AuthRequired) {
-            val refreshed = refreshTokens(tokens)
-            if (refreshed.isSuccess) {
-                return executeUpload(refreshed.getOrThrow().accessToken, fitBytes, fileName)
+        if (result is GarminUploadResult.Success && !customActivityName.isNullOrBlank()) {
+            var actId = result.activityId
+            if (actId == null && startEpochSec != null) {
+                // Garmin sometimes finishes indexing the uploaded FIT ~2-3s asynchronously
+                for (attempt in 0 until 2) {
+                    try {
+                        Thread.sleep(2500L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    val recent = listActivitiesAround(tokens.accessToken, startEpochSec)
+                    actId = recent.minByOrNull { abs(it.startEpochSec - startEpochSec) }
+                        ?.takeIf { abs(it.startEpochSec - startEpochSec) <= 120L }
+                        ?.activityId
+                    if (actId != null) break
+                }
             }
-            signOut()
-            return GarminUploadResult.AuthRequired("Garmin session expired — please sign in again")
+            if (actId != null && renameActivity(tokens.accessToken, actId, customActivityName)) {
+                return result.copy(activityId = actId, renamedTo = customActivityName)
+            }
         }
-        return firstTry
+        return result
     }
 
     private fun executeUpload(accessToken: String, fitBytes: ByteArray, fileName: String): GarminUploadResult {
@@ -191,7 +260,10 @@ class GarminAuthClient(context: Context) {
             http.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 when (resp.code) {
-                    in 200..299 -> GarminUploadResult.Success("Uploaded $fileName to Garmin Connect")
+                    in 200..299 -> {
+                        val internalId = parseInternalIdFromUpload(raw)
+                        GarminUploadResult.Success("Uploaded $fileName to Garmin Connect", activityId = internalId)
+                    }
                     409 -> GarminUploadResult.Duplicate
                     401, 403 -> GarminUploadResult.AuthRequired("HTTP ${resp.code}")
                     else -> GarminUploadResult.Error("Upload failed (HTTP ${resp.code}): ${raw.take(180)}")
@@ -199,6 +271,92 @@ class GarminAuthClient(context: Context) {
             }
         } catch (e: Exception) {
             GarminUploadResult.Error("Network error: ${e.message}")
+        }
+    }
+
+    private fun listActivitiesAround(accessToken: String, centerEpochSec: Long): List<GarminActivityRef> {
+        val day = Instant.ofEpochSecond(centerEpochSec).atOffset(ZoneOffset.UTC).toLocalDate()
+        val startDate = day.minusDays(1).toString()
+        val endDate = day.plusDays(1).toString()
+        val url = "$ACTIVITY_SEARCH_URL?startDate=$startDate&endDate=$endDate&limit=20"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .header("User-Agent", USER_AGENT)
+            .header("NK", "NT")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return try {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val raw = resp.body?.string().orEmpty()
+                val arr = JSONArray(raw)
+                val out = ArrayList<GarminActivityRef>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optLong("activityId", -1L)
+                    if (id <= 0L) continue
+                    val startGmt = obj.optString("startTimeGMT", "")
+                    val stSec = parseGmtStartSec(startGmt) ?: continue
+                    out.add(
+                        GarminActivityRef(
+                            activityId = id,
+                            activityName = obj.optString("activityName", ""),
+                            startEpochSec = stSec,
+                            durationSec = obj.optDouble("duration", 0.0),
+                        )
+                    )
+                }
+                out
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun renameActivity(accessToken: String, activityId: Long, newName: String): Boolean {
+        val bodyJson = JSONObject()
+            .put("activityId", activityId)
+            .put("activityName", newName)
+            .toString()
+        val req = Request.Builder()
+            .url("$ACTIVITY_SERVICE_URL/$activityId")
+            .header("Authorization", "Bearer $accessToken")
+            .header("User-Agent", USER_AGENT)
+            .header("NK", "NT")
+            .header("Accept", "application/json")
+            .put(bodyJson.toRequestBody("application/json".toMediaType()))
+            .build()
+        return try {
+            http.newCall(req).execute().use { resp -> resp.isSuccessful }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun parseInternalIdFromUpload(raw: String): Long? {
+        return try {
+            val obj = JSONObject(raw).optJSONObject("detailedImportResult") ?: return null
+            val successes = obj.optJSONArray("successes") ?: return null
+            if (successes.length() == 0) return null
+            val id = successes.getJSONObject(0).optLong("internalId", -1L)
+            if (id > 0L) id else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseGmtStartSec(raw: String): Long? {
+        if (raw.isBlank()) return null
+        return try {
+            LocalDateTime.parse(raw.trim(), GMT_TIME_FMT).toEpochSecond(ZoneOffset.UTC)
+        } catch (_: Exception) {
+            try {
+                Instant.parse(raw.trim()).epochSecond
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 

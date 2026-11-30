@@ -40,6 +40,8 @@ class HealthConnectRepo(private val context: Context) {
         HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
     )
 
+    val backgroundReadPermission: String = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
+
     fun availability(): HcAvailability = when (HealthConnectClient.getSdkStatus(context)) {
         HealthConnectClient.SDK_AVAILABLE -> HcAvailability.AVAILABLE
         HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> HcAvailability.UPDATE_REQUIRED
@@ -52,6 +54,12 @@ class HealthConnectRepo(private val context: Context) {
         if (availability() != HcAvailability.AVAILABLE) return false
         val granted = client().permissionController.getGrantedPermissions()
         return granted.containsAll(requiredPermissions)
+    }
+
+    suspend fun hasBackgroundReadPermission(): Boolean {
+        if (availability() != HcAvailability.AVAILABLE) return false
+        val granted = client().permissionController.getGrantedPermissions()
+        return backgroundReadPermission in granted
     }
 
     suspend fun listRecentWorkouts(daysBack: Long = 30, exportedIds: Set<String> = emptySet()): List<WorkoutSummary> {

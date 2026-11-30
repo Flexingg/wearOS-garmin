@@ -31,10 +31,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -46,11 +48,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.flexingg.wearosgarmin.fit.TemplateStatus
 import com.flexingg.wearosgarmin.hc.HcAvailability
 import com.flexingg.wearosgarmin.hc.WorkoutSummary
+import com.flexingg.wearosgarmin.sync.AutoSyncStatus
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -58,12 +63,16 @@ import java.util.Locale
 data class MainUiState(
     val hcAvailability: HcAvailability = HcAvailability.AVAILABLE,
     val hasPermissions: Boolean = false,
+    val hasBackgroundPermission: Boolean = false,
     val templates: TemplateStatus = TemplateStatus(null, null),
     val garminSignedIn: Boolean = false,
+    val liftosaurApiKey: String = "",
+    val autoSync: AutoSyncStatus = AutoSyncStatus(false, 0L, 0L, "Never run"),
     val workouts: List<WorkoutSummary> = emptyList(),
     val isLoading: Boolean = false,
     val busyWorkoutId: String? = null,
     val busyLabel: String = "Uploading...",
+    val testingLiftosaur: Boolean = false,
 )
 
 enum class SportFilter(val label: String) {
@@ -81,6 +90,9 @@ fun MainScreen(
     onRequestPermissions: () -> Unit,
     onSignInGarmin: () -> Unit,
     onSignOutGarmin: () -> Unit,
+    onSaveLiftosaurKey: (String) -> Unit,
+    onToggleAutoSync: (Boolean) -> Unit,
+    onSyncNow: () -> Unit,
     onRefresh: () -> Unit,
     onUploadWorkout: (WorkoutSummary) -> Unit,
     onShareWorkout: (WorkoutSummary) -> Unit,
@@ -130,6 +142,17 @@ fun MainScreen(
                         onRequestPermissions = onRequestPermissions,
                         onSignInGarmin = onSignInGarmin,
                         onSignOutGarmin = onSignOutGarmin,
+                        onSaveLiftosaurKey = onSaveLiftosaurKey,
+                    )
+                }
+            }
+
+            if (setupComplete) {
+                item(key = "autosync") {
+                    AutoSyncCard(
+                        state = state,
+                        onToggle = onToggleAutoSync,
+                        onSyncNow = onSyncNow,
                     )
                 }
             }
@@ -208,13 +231,94 @@ fun MainScreen(
 }
 
 @Composable
+private fun AutoSyncCard(
+    state: MainUiState,
+    onToggle: (Boolean) -> Unit,
+    onSyncNow: () -> Unit,
+) {
+    val lastRunStr = remember(state.autoSync.lastRunMs) {
+        if (state.autoSync.lastRunMs <= 0L) {
+            "Not run yet"
+        } else {
+            val dt = Instant.ofEpochMilli(state.autoSync.lastRunMs).atZone(ZoneId.systemDefault())
+            dt.format(DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault()))
+        }
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Background Auto-Sync",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (state.autoSync.enabled) {
+                            "Checks hourly • 15m settle delay • overlap-safe"
+                        } else {
+                            "Off — tap to auto-upload new workouts in background"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = state.autoSync.enabled,
+                    onCheckedChange = onToggle,
+                )
+            }
+            if (state.autoSync.enabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Last: $lastRunStr (${state.autoSync.lastResult})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onSyncNow) {
+                        Text("Sync now")
+                    }
+                }
+                if (!state.hasBackgroundPermission) {
+                    Text(
+                        text = "Tip: Grant 'Read data in background' (and 'Allow all the time' for Exercise routes) in Health Connect settings for hands-free walk sync.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SetupCard(
     state: MainUiState,
     onPickTemplates: () -> Unit,
     onRequestPermissions: () -> Unit,
     onSignInGarmin: () -> Unit,
     onSignOutGarmin: () -> Unit,
+    onSaveLiftosaurKey: (String) -> Unit,
 ) {
+    var keyDraft by remember(state.liftosaurApiKey) { mutableStateOf(state.liftosaurApiKey) }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -225,7 +329,7 @@ private fun SetupCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("One-time Setup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Setup & Integrations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
             // Step 1: Watch Templates
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -239,7 +343,7 @@ private fun SetupCard(
                         "Walk: ${if (walkOk) "Ready ✓" else "Missing"}  •  Strength: ${if (strOk) "Ready ✓" else "Missing"}" +
                             (if (prod != null) "  (product $prod, fw ${fw ?: "?"})" else "")
                     } else {
-                        "Select a Walk + Strength \"Export Original\" .zip (or .fit) from Garmin Connect so generated files carry your Venu 2 identity."
+                        "Select a Walk + Strength \"Export Original\" .zip (or .fit) from Garmin Connect."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -266,7 +370,8 @@ private fun SetupCard(
                     HcAvailability.AVAILABLE -> {
                         if (state.hasPermissions) {
                             Text(
-                                "Permissions granted ✓",
+                                "Permissions granted ✓" +
+                                    if (state.hasBackgroundPermission) " (background enabled)" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -310,6 +415,51 @@ private fun SetupCard(
                     )
                     Button(onClick = onSignInGarmin) {
                         Text("Sign in to Garmin Connect")
+                    }
+                }
+            }
+
+            // Step 4: Liftosaur (Optional — Strength sets, weights & auto-naming)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("4. Liftosaur (Strength Sets, Weights & Auto-Naming)", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = if (state.liftosaurApiKey.isNotBlank()) {
+                        "Configured ✓ — Strength uploads auto-attach exercises, sets, reps, weights & workout name."
+                    } else {
+                        "Optional: paste your Liftosaur API key (lftsk_...) to populate Strength exercises, sets, reps, weights, and activity name."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.liftosaurApiKey.isNotBlank()) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                OutlinedTextField(
+                    value = keyDraft,
+                    onValueChange = { keyDraft = it },
+                    label = { Text("Liftosaur API Key") },
+                    placeholder = { Text("lftsk_...") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onSaveLiftosaurKey(keyDraft.trim()) },
+                        enabled = !state.testingLiftosaur,
+                    ) {
+                        Text(if (state.testingLiftosaur) "Testing..." else "Save & Test")
+                    }
+                    if (state.liftosaurApiKey.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                keyDraft = ""
+                                onSaveLiftosaurKey("")
+                            }
+                        ) {
+                            Text("Clear")
+                        }
                     }
                 }
             }

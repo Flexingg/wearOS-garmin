@@ -342,7 +342,12 @@ object FitBuilder {
         for (i in sortedSets.indices) {
             val s = sortedSets[i]
             val nxt = if (i + 1 < sortedSets.size) sortedSets[i + 1].startSec else end
-            val cat = FitMappings.segmentTypeToFitCategory(s.segmentType)
+            val cat = if (!s.exerciseName.isNullOrBlank()) {
+                FitMappings.exerciseNameToFitCategory(s.exerciseName)
+            } else {
+                FitMappings.segmentTypeToFitCategory(s.segmentType)
+            }
+            val unitCode = if (s.weightKg != null) (if (s.weightUnit.equals("kg", ignoreCase = true)) 1 else 2) else null
             setMsgs.add(
                 mapOf(
                     254 to unixToFit(nxt),
@@ -352,7 +357,7 @@ object FitBuilder {
                     8 to listOf(null, null),
                     3 to s.reps,
                     4 to scaled(s.weightKg, 16.0),
-                    9 to if (s.weightKg != null) 2 else null,
+                    9 to unitCode,
                     10 to setIdx,
                     5 to 1,
                 )
