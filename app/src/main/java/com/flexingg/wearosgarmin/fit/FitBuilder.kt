@@ -77,6 +77,7 @@ object FitBuilder {
         session: SessionData,
         templateBytes: ByteArray,
         tizFallbackTemplateBytes: ByteArray? = null,
+        customExerciseMap: Map<String, Int> = emptyMap(),
     ): FitBuildResult {
         val tpl = ParsedTemplate(readFit(templateBytes))
         val tizTpl = if (tpl.tizProto == null && tizFallbackTemplateBytes != null) {
@@ -344,7 +345,11 @@ object FitBuilder {
             val rawNxt = if (i + 1 < sortedSets.size) sortedSets[i + 1].startSec else end
             val nxt = max(s.endSec, rawNxt)
             val cat = if (!s.exerciseName.isNullOrBlank()) {
-                FitMappings.exerciseNameToFitCategory(s.exerciseName)
+                val norm = ExerciseMappingStore.normalizeKey(s.exerciseName)
+                val baseNorm = norm.substringBefore(',').trim()
+                customExerciseMap[norm]
+                    ?: customExerciseMap[baseNorm]
+                    ?: FitMappings.exerciseNameToFitCategory(s.exerciseName)
             } else {
                 FitMappings.segmentTypeToFitCategory(s.segmentType)
             }

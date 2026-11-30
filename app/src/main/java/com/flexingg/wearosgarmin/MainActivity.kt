@@ -52,10 +52,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var liftosaur: LiftosaurClient
     private lateinit var autoSyncPrefs: AutoSyncPrefs
     private lateinit var debugLog: com.flexingg.wearosgarmin.sync.SyncDebugLog
+    private lateinit var mappingStore: com.flexingg.wearosgarmin.fit.ExerciseMappingStore
     private val snackbarHostState = SnackbarHostState()
 
     private var uiState by mutableStateOf(MainUiState())
     private var showGarminLogin by mutableStateOf(false)
+    private var showExerciseMappings by mutableStateOf(false)
+    private var knownLiftosaurExercises by mutableStateOf<Set<String>>(emptySet())
+    private var resolvedMappings by mutableStateOf<List<com.flexingg.wearosgarmin.fit.ResolvedExercise>>(emptyList())
     private var pendingUploadAfterLogin: WorkoutSummary? = null
 
     private var routeConsentWorkout: WorkoutSummary? = null
@@ -106,69 +110,99 @@ class MainActivity : ComponentActivity() {
         liftosaur = LiftosaurClient(this)
         autoSyncPrefs = AutoSyncPrefs(this)
         debugLog = com.flexingg.wearosgarmin.sync.SyncDebugLog(this)
+        mappingStore = com.flexingg.wearosgarmin.fit.ExerciseMappingStore(this)
 
         setContent {
             WearOsGarminTheme {
                 Surface {
-                    if (showGarminLogin) {
-                        GarminLoginScreen(
-                            onTicketCaptured = { ticket -> handleServiceTicket(ticket) },
-                            onClose = {
-                                showGarminLogin = false
-                                pendingUploadAfterLogin = null
-                            },
-                        )
-                    } else {
-                        MainScreen(
-                            state = uiState,
-                            snackbarHostState = snackbarHostState,
-                            onPickTemplates = { pickTemplatesLauncher.launch(arrayOf("*/*")) },
-                            onRequestPermissions = {
-                                requestPermissionsLauncher.launch(
-                                    hcRepo.requiredPermissions + hcRepo.backgroundReadPermission
-                                )
-                            },
-                            onSignInGarmin = { showGarminLogin = true },
-                            onSignOutGarmin = {
-                                garminAuth.signOut()
-                                autoSyncPrefs.setEnabled(false)
-                                uiState = uiState.copy(
-                                    garminSignedIn = false,
-                                    autoSync = autoSyncPrefs.status(),
-                                )
-                                lifecycleScope.launch {
-                                    snackbarHostState.showSnackbar("Signed out of Garmin Connect")
-                                }
-                            },
-                            onSaveLiftosaurKey = { key -> saveAndTestLiftosaur(key) },
-                            onToggleAutoSync = { enabled -> toggleAutoSync(enabled) },
-                            onSyncNow = {
-                                autoSyncPrefs.runOnceNow()
-                                lifecycleScope.launch {
-                                    snackbarHostState.showSnackbar("Background sync triggered")
-                                }
-                            },
-                            onCopyDebugLogs = {
-                                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                cm.setPrimaryClip(
-                                    android.content.ClipData.newPlainText("WearOS-Garmin Logs", debugLog.dumpText())
-                                )
-                                lifecycleScope.launch {
-                                    snackbarHostState.showSnackbar("Debug logs copied to clipboard")
-                                }
-                            },
-                            onClearDebugLogs = {
-                                debugLog.clear()
-                                uiState = uiState.copy(debugLogs = emptyList())
-                            },
-                            onRefresh = { refreshAll() },
-                            onUploadWorkout = { startExport(it, shareOnly = false) },
-                            onShareWorkout = { startExport(it, shareOnly = true) },
-                        )
+                    when {
+                        showGarminLogin -> {
+                            GarminLoginScreen(
+                                onTicketCaptured = { ticket -> handleServiceTicket(ticket) },
+                                onClose = {
+                                    showGarminLogin = false
+                                    pendingUploadAfterLogin = null
+                                },
+                            )
+                        }
+                        showExerciseMappings -> {
+                            com.flexingg.wearosgarmin.ui.ExerciseMappingsScreen(
+                                items = resolvedMappings,
+                                onSaveMapping = { name, catId ->
+                                    mappingStore.setCustomMapping(name, catId)
+                                    rebuildResolvedMappings()
+                                },
+                                onDeleteMapping = { name ->
+                                    mappingStore.removeCustomMapping(name)
+                                    rebuildResolvedMappings()
+                                },
+                                onClose = { showExerciseMappings = false },
+                            )
+                        }
+                        else -> {
+                            MainScreen(
+                                state = uiState,
+                                snackbarHostState = snackbarHostState,
+                                onPickTemplates = { pickTemplatesLauncher.launch(arrayOf("*/*")) },
+                                onRequestPermissions = {
+                                    requestPermissionsLauncher.launch(
+                                        hcRepo.requiredPermissions + hcRepo.backgroundReadPermission
+                                    )
+                                },
+                                onSignInGarmin = { showGarminLogin = true },
+                                onSignOutGarmin = {
+                                    garminAuth.signOut()
+                                    autoSyncPrefs.setEnabled(false)
+                                    uiState = uiState.copy(
+                                        garminSignedIn = false,
+                                        autoSync = autoSyncPrefs.status(),
+                                    )
+                                    lifecycleScope.launch {
+                                        snackbarHostState.showSnackbar("Signed out of Garmin Connect")
+                                    }
+                                },
+                                onSaveLiftosaurKey = { key -> saveAndTestLiftosaur(key) },
+                                onOpenExerciseMappings = {
+                                    rebuildResolvedMappings()
+                                    showExerciseMappings = true
+                                },
+                                onToggleAutoSync = { enabled -> toggleAutoSync(enabled) },
+                                onSyncNow = {
+                                    autoSyncPrefs.runOnceNow()
+                                    lifecycleScope.launch {
+                                        snackbarHostState.showSnackbar("Background sync triggered")
+                                    }
+                                },
+                                onCopyDebugLogs = {
+                                    val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    cm.setPrimaryClip(
+                                        android.content.ClipData.newPlainText("WearOS-Garmin Logs", debugLog.dumpText())
+                                    )
+                                    lifecycleScope.launch {
+                                        snackbarHostState.showSnackbar("Debug logs copied to clipboard")
+                                    }
+                                },
+                                onClearDebugLogs = {
+                                    debugLog.clear()
+                                    uiState = uiState.copy(debugLogs = emptyList())
+                                },
+                                onRefresh = { refreshAll() },
+                                onUploadWorkout = { startExport(it, shareOnly = false) },
+                                onShareWorkout = { startExport(it, shareOnly = true) },
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    private fun rebuildResolvedMappings() {
+        val customKeys = mappingStore.getCustomMappings().keys
+        val allNames = LinkedHashSet<String>()
+        allNames.addAll(knownLiftosaurExercises)
+        allNames.addAll(customKeys)
+        resolvedMappings = allNames.map { mappingStore.resolve(it) }
     }
 
     override fun onResume() {
@@ -283,6 +317,10 @@ class MainActivity : ComponentActivity() {
                         } else {
                             emptyList()
                         }
+                        if (liftosaurRecords.isNotEmpty()) {
+                            val seen = liftosaurRecords.flatMap { r -> r.sets.map { it.exerciseName } }.toSet()
+                            knownLiftosaurExercises = seen
+                        }
                         if (liftosaurRecords.isEmpty()) {
                             rawWorkouts
                         } else {
@@ -391,6 +429,7 @@ class MainActivity : ComponentActivity() {
                         session = session,
                         templateBytes = primary.file.readBytes(),
                         tizFallbackTemplateBytes = fallback?.file?.readBytes(),
+                        customExerciseMap = mappingStore.toResolverMap(),
                     )
                     val crcOk = com.flexingg.wearosgarmin.fit.readFit(built.bytes).crcOk
                     debugLog.log(

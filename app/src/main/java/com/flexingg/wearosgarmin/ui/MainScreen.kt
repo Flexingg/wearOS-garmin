@@ -114,6 +114,7 @@ fun MainScreen(
     onSignInGarmin: () -> Unit,
     onSignOutGarmin: () -> Unit,
     onSaveLiftosaurKey: (String) -> Unit,
+    onOpenExerciseMappings: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
     onCopyDebugLogs: () -> Unit,
@@ -239,6 +240,7 @@ fun MainScreen(
                         onSignInGarmin = onSignInGarmin,
                         onSignOutGarmin = onSignOutGarmin,
                         onSaveLiftosaurKey = onSaveLiftosaurKey,
+                        onOpenExerciseMappings = onOpenExerciseMappings,
                     )
                 }
             }
@@ -326,6 +328,7 @@ fun MainScreen(
                         busyLabel = state.busyLabel,
                         onUpload = { onUploadWorkout(workout) },
                         onShare = { onShareWorkout(workout) },
+                        onOpenExerciseMappings = onOpenExerciseMappings,
                     )
                 }
             }
@@ -455,6 +458,7 @@ private fun SetupCard(
     onSignInGarmin: () -> Unit,
     onSignOutGarmin: () -> Unit,
     onSaveLiftosaurKey: (String) -> Unit,
+    onOpenExerciseMappings: () -> Unit,
 ) {
     var keyDraft by remember(state.liftosaurApiKey) { mutableStateOf(state.liftosaurApiKey) }
 
@@ -567,6 +571,12 @@ private fun SetupCard(
                         ) {
                             Text(if (state.testingLiftosaur) "Testing..." else "Save & Test")
                         }
+                        FilledTonalButton(
+                            onClick = onOpenExerciseMappings,
+                            shape = CircleShape,
+                        ) {
+                            Text("Mappings")
+                        }
                         if (state.liftosaurApiKey.isNotBlank()) {
                             TextButton(
                                 onClick = {
@@ -645,6 +655,7 @@ private fun WorkoutExpressiveCard(
     busyLabel: String,
     onUpload: () -> Unit,
     onShare: () -> Unit,
+    onOpenExerciseMappings: () -> Unit,
 ) {
     val durMin = ((workout.endEpochMs - workout.startEpochMs) / 60000L).coerceAtLeast(1)
     val localTime = remember(workout.startEpochMs, workout.utcOffsetSec) {
@@ -761,6 +772,7 @@ private fun WorkoutExpressiveCard(
             if (!workout.sport.moving && liftosaurConfigured) {
                 if (pairing != null) {
                     Surface(
+                        onClick = onOpenExerciseMappings,
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                         modifier = Modifier.fillMaxWidth(),

@@ -132,10 +132,12 @@ class AutoSyncWorker(
                 } ?: continue
                 val fallback = if (session.sport.moving) templates.strength else templates.walk
 
+                val mappingStore = com.flexingg.wearosgarmin.fit.ExerciseMappingStore(applicationContext)
                 val built = FitBuilder.build(
                     session = session,
                     templateBytes = primary.file.readBytes(),
                     tizFallbackTemplateBytes = fallback?.file?.readBytes(),
+                    customExerciseMap = mappingStore.toResolverMap(),
                 )
                 val stamp = Instant.ofEpochMilli(w.startEpochMs)
                     .atOffset(ZoneOffset.ofTotalSeconds(w.utcOffsetSec))
