@@ -46,6 +46,10 @@ import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        const val EXTRA_AUTO_UPLOAD_WALKS = "auto_upload_walks"
+    }
+
     private lateinit var hcRepo: HealthConnectRepo
     private lateinit var templateStore: TemplateStore
     private lateinit var garminAuth: GarminAuthClient
@@ -64,6 +68,8 @@ class MainActivity : ComponentActivity() {
 
     private var routeConsentWorkout: WorkoutSummary? = null
     private var routeConsentShareOnly: Boolean = false
+    private var pendingAutoUploadWalks: Boolean = false
+    private val pendingWalkQueue = ArrayDeque<WorkoutSummary>()
 
     private val requestPermissionsLauncher = registerForActivityResult(
         PermissionController.createRequestPermissionResultContract()
@@ -111,6 +117,10 @@ class MainActivity : ComponentActivity() {
         autoSyncPrefs = AutoSyncPrefs(this)
         debugLog = com.flexingg.wearosgarmin.sync.SyncDebugLog(this)
         mappingStore = com.flexingg.wearosgarmin.fit.ExerciseMappingStore(this)
+        if (intent?.getBooleanExtra(EXTRA_AUTO_UPLOAD_WALKS, false) == true) {
+            pendingAutoUploadWalks = true
+            intent.removeExtra(EXTRA_AUTO_UPLOAD_WALKS)
+        }
 
         setContent {
             WearOsGarminTheme {
@@ -167,6 +177,19 @@ class MainActivity : ComponentActivity() {
                                     showExerciseMappings = true
                                 },
                                 onToggleAutoSync = { enabled -> toggleAutoSync(enabled) },
+                                onToggleSyncWalksWithoutGps = { enabled ->
+                                    autoSyncPrefs.setSyncWalksWithoutGps(enabled)
+                                    uiState = uiState.copy(autoSync = autoSyncPrefs.status())
+                                    lifecycleScope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            if (enabled) {
+                                                "Walks will sync automatically in the background (no GPS map)"
+                                            } else {
+                                                "Walks will notify you — tap notification to auto-upload with GPS map"
+                                            }
+                                        )
+                                    }
+                                },
                                 onSyncNow = {
                                     autoSyncPrefs.runOnceNow()
                                     lifecycleScope.launch {
@@ -194,6 +217,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_AUTO_UPLOAD_WALKS, false)) {
+            pendingAutoUploadWalks = true
+            intent.removeExtra(EXTRA_AUTO_UPLOAD_WALKS)
         }
     }
 
@@ -358,6 +390,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 emptyList()
             }
+            val syncStatus = autoSyncPrefs.status()
             uiState = uiState.copy(
                 hcAvailability = avail,
                 hasPermissions = hasPerms,
@@ -365,11 +398,27 @@ class MainActivity : ComponentActivity() {
                 templates = tplStatus,
                 garminSignedIn = signedIn,
                 liftosaurApiKey = liftosaur.getApiKey(),
-                autoSync = autoSyncPrefs.status(),
+                autoSync = syncStatus,
                 workouts = workouts,
                 debugLogs = debugLog.getLines(),
                 isLoading = false,
             )
+
+            if (pendingAutoUploadWalks && tplStatus.isReady && signedIn && uiState.busyWorkoutId == null) {
+                pendingAutoUploadWalks = false
+                val pendingWalks = workouts
+                    .filter { w ->
+                        w.sport.moving &&
+                            !w.alreadyExported &&
+                            w.startEpochMs >= syncStatus.enabledSinceMs
+                    }
+                    .sortedBy { it.startEpochMs }
+                if (pendingWalks.isNotEmpty()) {
+                    pendingWalkQueue.clear()
+                    pendingWalkQueue.addAll(pendingWalks.drop(1))
+                    startExport(pendingWalks.first(), shareOnly = false)
+                }
+            }
         }
     }
 
@@ -495,21 +544,28 @@ class MainActivity : ComponentActivity() {
                         snackbarHostState.showSnackbar("Already in Garmin Connect (duplicate)")
                     }
                     is GarminUploadResult.AuthRequired -> {
+                        pendingWalkQueue.clear()
                         uiState = uiState.copy(garminSignedIn = false)
                         pendingUploadAfterLogin = workout
                         showGarminLogin = true
                         snackbarHostState.showSnackbar(uploadRes.reason)
                     }
                     is GarminUploadResult.Error -> {
+                        pendingWalkQueue.clear()
                         snackbarHostState.showSnackbar(uploadRes.message)
                     }
                 }
             } catch (e: Exception) {
+                pendingWalkQueue.clear()
                 debugLog.log("ERROR", "buildAndDeliver: ${e.message}")
                 uiState = uiState.copy(debugLogs = debugLog.getLines())
                 snackbarHostState.showSnackbar("Failed: ${e.message}")
             } finally {
                 uiState = uiState.copy(busyWorkoutId = null)
+                val nextWalk = pendingWalkQueue.removeFirstOrNull()
+                if (nextWalk != null) {
+                    startExport(nextWalk, shareOnly = false)
+                }
             }
         }
     }

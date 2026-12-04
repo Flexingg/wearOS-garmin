@@ -14,6 +14,7 @@ data class AutoSyncStatus(
     val enabledSinceMs: Long,
     val lastRunMs: Long,
     val lastResult: String,
+    val syncWalksWithoutGps: Boolean = true,
 )
 
 class AutoSyncPrefs(private val context: Context) {
@@ -28,7 +29,12 @@ class AutoSyncPrefs(private val context: Context) {
         enabledSinceMs = prefs.getLong("auto_sync_since_ms", 0L),
         lastRunMs = prefs.getLong("auto_sync_last_run_ms", 0L),
         lastResult = prefs.getString("auto_sync_last_result", "Never run") ?: "Never run",
+        syncWalksWithoutGps = prefs.getBoolean("sync_walks_without_gps", true),
     )
+
+    fun setSyncWalksWithoutGps(enabled: Boolean) {
+        prefs.edit().putBoolean("sync_walks_without_gps", enabled).apply()
+    }
 
     fun setEnabled(enabled: Boolean) {
         val editor = prefs.edit().putBoolean("auto_sync_enabled", enabled)

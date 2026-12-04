@@ -33,12 +33,14 @@ class AutoSyncWorker(
 
     companion object {
         private const val CHANNEL_ID = "garmin_auto_sync"
+        private const val NOTIF_ID_WALK_READY = 1002
         private const val SETTLE_DELAY_MS = 15L * 60L * 1000L // wait 15 min after workout ends
         private const val MAX_UPLOADS_PER_RUN = 3
     }
 
     override suspend fun doWork(): Result {
         val syncPrefs = AutoSyncPrefs(applicationContext)
+        val debugLog = SyncDebugLog(applicationContext)
         val st = syncPrefs.status()
         if (!st.enabled) return Result.success()
 
@@ -49,10 +51,12 @@ class AutoSyncWorker(
 
         val templates = templateStore.status()
         if (!templates.isReady) {
+            debugLog.log("BG_SYNC", "Skipped: no watch templates")
             syncPrefs.recordRun("Skipped: no watch templates")
             return Result.success()
         }
         if (!garminAuth.isSignedIn()) {
+            debugLog.log("BG_SYNC", "Paused: Garmin sign-in needed")
             syncPrefs.recordRun("Paused: Garmin sign-in needed")
             return Result.success()
         }
@@ -62,6 +66,7 @@ class AutoSyncWorker(
             false
         }
         if (!hasPerms) {
+            debugLog.log("BG_SYNC", "Skipped: Health Connect permissions missing")
             syncPrefs.recordRun("Skipped: Health Connect permissions missing")
             return Result.success()
         }
@@ -71,6 +76,7 @@ class AutoSyncWorker(
         val workouts = try {
             hcRepo.listRecentWorkouts(daysBack = 7, exportedIds = exported)
         } catch (e: Exception) {
+            debugLog.log("BG_SYNC", "HC read failed: ${e.message}")
             syncPrefs.recordRun("HC read failed: ${e.message?.take(60)}")
             return Result.success()
         }
@@ -90,6 +96,11 @@ class AutoSyncWorker(
             return Result.success()
         }
 
+        debugLog.log(
+            "BG_SYNC",
+            "candidates=${candidates.size} walksWithoutGps=${st.syncWalksWithoutGps}"
+        )
+
         var uploaded = 0
         var skippedOverlap = 0
         var needsRouteCount = 0
@@ -97,7 +108,11 @@ class AutoSyncWorker(
         for ((idx, w) in candidates.withIndex()) {
             if (idx > 0) delay(1500L) // polite spacing between Garmin API calls
 
-            if (w.sport.moving && w.needsRouteConsent) {
+            // Android Health Connect returns ConsentRequired for another app's GPS routes in the
+            // background even when "Always allow" is granted. When syncWalksWithoutGps is true,
+            // upload the walk anyway (HR, distance, pace, steps, calories) without a GPS map.
+            if (w.sport.moving && w.needsRouteConsent && !st.syncWalksWithoutGps) {
+                debugLog.log("BG_SYNC", "walk ${w.id.take(8)} deferred for foreground GPS upload")
                 needsRouteCount++
                 continue
             }
@@ -107,6 +122,7 @@ class AutoSyncWorker(
             val durSec = (w.endEpochMs - w.startEpochMs) / 1000.0
             val overlap = garminAuth.findOverlappingActivity(startSec, durSec)
             if (overlap != null) {
+                debugLog.log("BG_SYNC", "${w.sport.key} skipped (overlaps Garmin ${overlap.activityId})")
                 syncPrefs.markExported(w.id)
                 skippedOverlap++
                 continue
@@ -144,12 +160,24 @@ class AutoSyncWorker(
                     .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmm", Locale.US))
                 val fileName = "${session.sport.key}_${stamp}.fit"
 
+                debugLog.log(
+                    "BG_BUILD",
+                    "sport=${session.sport.key} bytes=${built.bytes.size} hr=${built.hrSamples} " +
+                        "dist=${String.format(Locale.US, "%.0f", built.distanceMeters)}m " +
+                        "gps=${session.route.size} sets=${built.setCount}"
+                )
+
                 when (val res = garminAuth.uploadFit(built.bytes, fileName, customName, startSec)) {
                     is GarminUploadResult.Success -> {
                         syncPrefs.markExported(w.id)
                         uploaded++
                         val label = res.renamedTo ?: customName ?: session.sport.name
-                        notifyUser("Uploaded to Garmin", "$label (${built.hrSamples} HR pts)")
+                        val detail = if (session.sport.moving && built.distanceMeters > 0) {
+                            String.format(Locale.US, "%.2f km · %d HR pts", built.distanceMeters / 1000.0, built.hrSamples)
+                        } else {
+                            "${built.hrSamples} HR pts"
+                        }
+                        notifyUser("Uploaded to Garmin", "$label ($detail)")
                     }
                     is GarminUploadResult.Duplicate -> {
                         syncPrefs.markExported(w.id)
@@ -162,32 +190,42 @@ class AutoSyncWorker(
                         return Result.success()
                     }
                     is GarminUploadResult.Error -> {
+                        debugLog.log("BG_ERR", res.message)
                         syncPrefs.recordRun("Error: ${res.message.take(60)}")
                         return Result.success()
                     }
                 }
             } catch (e: Exception) {
+                debugLog.log("BG_ERR", "exception: ${e.message}")
                 syncPrefs.recordRun("Error: ${e.message?.take(60)}")
                 return Result.success()
             }
         }
 
         if (needsRouteCount > 0) {
+            val plural = if (needsRouteCount == 1) "Walk" else "$needsRouteCount walks"
             notifyUser(
-                "Walk ready for Garmin",
-                "Tap to grant GPS route & upload (or enable 'Allow all the time' for Exercise routes in Health Connect)"
+                title = "$plural ready for Garmin",
+                body = "Tap to auto-upload with GPS map",
+                autoUploadWalks = true,
+                notifId = NOTIF_ID_WALK_READY,
             )
         }
 
         val parts = ArrayList<String>()
         if (uploaded > 0) parts.add("$uploaded uploaded")
         if (skippedOverlap > 0) parts.add("$skippedOverlap overlap skipped")
-        if (needsRouteCount > 0) parts.add("$needsRouteCount walk needs GPS consent")
+        if (needsRouteCount > 0) parts.add("$needsRouteCount walk waiting for GPS tap")
         syncPrefs.recordRun(parts.joinToString(", ").ifBlank { "Up to date" })
         return Result.success()
     }
 
-    private fun notifyUser(title: String, body: String) {
+    private fun notifyUser(
+        title: String,
+        body: String,
+        autoUploadWalks: Boolean = false,
+        notifId: Int = (System.currentTimeMillis() % 10000).toInt(),
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 applicationContext,
@@ -204,11 +242,14 @@ class AutoSyncWorker(
         nm.createNotificationChannel(channel)
 
         val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (autoUploadWalks) {
+                putExtra(MainActivity.EXTRA_AUTO_UPLOAD_WALKS, true)
+            }
         }
         val pi = PendingIntent.getActivity(
             applicationContext,
-            0,
+            if (autoUploadWalks) 2 else 0,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -219,6 +260,6 @@ class AutoSyncWorker(
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
-        NotificationManagerCompat.from(applicationContext).notify((System.currentTimeMillis() % 10000).toInt(), notif)
+        NotificationManagerCompat.from(applicationContext).notify(notifId, notif)
     }
 }

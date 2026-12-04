@@ -116,6 +116,7 @@ fun MainScreen(
     onSaveLiftosaurKey: (String) -> Unit,
     onOpenExerciseMappings: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
+    onToggleSyncWalksWithoutGps: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
     onCopyDebugLogs: () -> Unit,
     onClearDebugLogs: () -> Unit,
@@ -250,6 +251,7 @@ fun MainScreen(
                     AutoSyncHeroCard(
                         state = state,
                         onToggle = onToggleAutoSync,
+                        onToggleWalksWithoutGps = onToggleSyncWalksWithoutGps,
                         onSyncNow = onSyncNow,
                     )
                 }
@@ -344,6 +346,7 @@ fun MainScreen(
 private fun AutoSyncHeroCard(
     state: MainUiState,
     onToggle: (Boolean) -> Unit,
+    onToggleWalksWithoutGps: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
 ) {
     val active = state.autoSync.enabled
@@ -418,6 +421,41 @@ private fun AutoSyncHeroCard(
             }
 
             if (active) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sync walks in background (no GPS)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = contentColor,
+                            )
+                            Text(
+                                text = if (state.autoSync.syncWalksWithoutGps) {
+                                    "Hands-free HR, distance, pace & steps (Android blocks background GPS)"
+                                } else {
+                                    "Notifies after walks — tap notification to auto-upload with GPS map"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = contentColor.copy(alpha = 0.8f),
+                            )
+                        }
+                        Switch(
+                            checked = state.autoSync.syncWalksWithoutGps,
+                            onCheckedChange = onToggleWalksWithoutGps,
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -440,7 +478,7 @@ private fun AutoSyncHeroCard(
                 }
                 if (!state.hasBackgroundPermission) {
                     Text(
-                        text = "Tip: Allow 'Read data in background' & 'Exercise routes → Allow all the time' in Health Connect settings for hands-free walk sync.",
+                        text = "Tip: Allow 'Read data in background' in Health Connect settings so Auto-Sync can read workouts while the app is closed.",
                         style = MaterialTheme.typography.labelSmall,
                         color = contentColor.copy(alpha = 0.85f),
                     )
